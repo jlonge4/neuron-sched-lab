@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sglang-neuron Scheduler Lab</title>
+<meta name="claude:search" content="An interactive lab for SGLang's scheduler with sglang-neuron's scheduling hooks. The real scheduler step methods, PrefillAdder, radix cache and KV allocator run on CPU with synthetic workloads; pick a scenario and config variant to see a train-graph timeline of prefill and decode steps, queues, KV use and per-request stalls, step through the scheduler's decisions, and read findings on prefill priority, --prefill-decode-interval, decode context buckets, prefill tiles, max_new_tokens reservation and prefix caching.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering lab notebook for a scheduler, dense and exact
+   IDEA a railway train graph: every scheduler step is a train on one track, prefill red, decode blue
+   PICTURE the timeline of one run: step track, queues, KV and one row per request with stalls in amber
+   COLOUR white ground, black ink; red prefill, blue decode, amber stalled decodes, green KV
+   TYPE Figtree 800 for titles and figures, Figtree for text
+   LAYOUT title and scenario picker across the top, figures row, the train graph full width; stacks on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#111418,#e8ebf0);--mute:light-dark(#5b6370,#9aa3b2);--line:light-dark(#e3e6ea,#262c36);--soft:light-dark(#f4f6f8,#161b23);--red:#e6261f;--blue:light-dark(#0a5cff,#4d8bff);--amber:#ffb400;--green:#00a05a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,3.5vw,52px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-weight:800;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.4vw,48px)}h2{font-size:clamp(24px,3vw,34px);margin-bottom:12px}
+p{margin:.4em 0 0;max-width:70ch}.mute{color:var(--mute)}.small{font-size:14px}
+button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink)}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{border-bottom:6px solid var(--ink)}
+.head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px 40px;align-items:end}
+.picker{display:flex;flex-wrap:wrap;gap:8px}
+.vars{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.desc{margin-top:12px}
+@media(max-width:860px){.head{grid-template-columns:minmax(0,1fr)}}
+</style>
+<header class="band top"><div class="wrap">
+  <div class="head">
+    <div>
+      <h1>sglang-neuron runs one request per prefill, and every prefill freezes running decodes</h1>
+      <p class="mute">SGLang's own scheduler (commit 43881a7) with sglang-neuron's scheduling hooks (commit 4e24326) runs on CPU with synthetic traffic. Step times come from the same assumed cost model as the vllm lab (an 8B model on one Trainium2 chip), so compare variants rather than reading absolute numbers.</p>
+    </div>
+    <div>
+      <label class="small mute" for="scen">Scenario</label>
+      <div class="picker" id="scen" role="group" aria-label="Scenario"></div>
+    </div>
+  </div>
+  <p class="desc" id="sdesc"></p>
+  <div class="vars" id="vars" role="group" aria-label="Config variant"></div>
+</div></header>
+
+<style>
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:0;border-bottom:1px solid var(--line)}
+.fg{padding:14px 16px 14px 0;border-right:1px solid var(--line);margin-right:16px}
+.fg:last-child{border-right:0}
+.fg b{display:block;font-size:clamp(24px,3vw,34px);font-weight:800;letter-spacing:-.02em;line-height:1.1;white-space:nowrap}
+.fg span{font-size:14px;color:var(--mute)}
+.fg i{font-style:normal;font-size:13px;font-weight:700;white-space:nowrap}
+.up{color:var(--green)}.dn{color:var(--red)}
+</style>
+<section class="band" style="padding-bottom:0"><div class="wrap">
+  <div class="figs" id="figs"></div>
+</div></section>
+
+<style>
+.figwrap{position:relative;height:clamp(460px,62vh,640px);margin-top:16px;border:1px solid var(--line);border-radius:12px;overflow:hidden;touch-action:pan-y}
+.figwrap canvas{position:absolute;inset:0;width:100%;height:100%}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.4;padding:8px 10px;border-radius:8px;max-width:260px;display:none;z-index:2}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:10px;align-items:center}
+.sw{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px}
+</style>
+<section class="band" style="padding-top:8px"><div class="wrap">
+  <div class="figwrap" id="fw"><canvas id="cv" aria-label="Timeline of scheduler steps, queues, KV usage and requests"></canvas><div class="tip" id="tip"></div><div class="load" id="load">Loading run…</div></div>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--red)"></i>Prefill step (pale part is bucket padding)</span>
+    <span><i class="sw" style="background:var(--blue)"></i>Decode step (height = batch)</span>
+    <span><i class="sw" style="background:var(--amber)"></i>Decodes hidden / token stall</span>
+    <span><i class="sw" style="background:var(--green)"></i>KV held by running requests</span>
+    <span><i class="sw" style="background:var(--mute);opacity:.5"></i>Request queued</span>
+    <button id="reset" type="button">Reset zoom</button>
+    <span class="mute small">Drag across the chart to zoom. Hover for step details.</span>
+  </div>
+</div></section>
+
+<style>
+.replay{background:var(--soft)}
+.rhead{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0 14px}
+.rhead input[type=range]{flex:1 1 240px;accent-color:var(--ink);height:44px}
+.say{font-size:clamp(18px,2vw,22px);font-weight:700;min-height:2.6em}
+.lanes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.lane{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px}
+.lane h3{margin:0 0 8px;font-size:16px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:13px;padding:4px 8px;border-radius:999px;border:2px solid var(--line);white-space:nowrap}
+.chip.pre{border-color:var(--red);background:color-mix(in srgb,var(--red) 14%,transparent)}
+.chip.dec{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 12%,transparent)}
+.chip.hid{border-color:var(--amber);border-style:dashed}
+.chip.wait{border-color:var(--mute)}
+@media(max-width:700px){.lanes{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band replay"><div class="wrap">
+  <h2>Step through the scheduler's decisions</h2>
+  <p>These are the queues SGLang's <code>get_next_batch_to_run</code> left behind at each of the first steps of the selected run, and the batch it handed to the model.</p>
+  <div class="rhead">
+    <button id="prev" type="button" aria-label="Previous step">◀</button>
+    <button id="play" type="button">Play</button>
+    <button id="next" type="button" aria-label="Next step">▶</button>
+    <input type="range" id="slider" min="0" max="0" value="0" aria-label="Step">
+    <span id="stepno" class="small mute" style="white-space:nowrap"></span>
+  </div>
+  <div class="say" id="say"></div>
+  <div class="lanes">
+    <div class="lane"><h3>Scheduled this step</h3><div class="chips" id="lsched"></div></div>
+    <div class="lane"><h3>Running decodes hidden this step</h3><div class="chips" id="lhid"></div></div>
+    <div class="lane"><h3>Waiting (FCFS)</h3><div class="chips" id="lwait"></div></div>
+    <div class="lane"><h3>Running after the step</h3><div class="chips" id="lrun"></div></div>
+  </div>
+</div></section>
+
+<style>
+.finds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:28px 40px}
+.find h3{font-size:20px;line-height:1.2;margin:0 0 6px}
+.find .fix{margin-top:8px;padding-left:12px;border-left:3px solid var(--green)}
+.find button{margin-top:10px}
+</style>
+<section class="band"><div class="wrap">
+  <h2>What the runs say, and what to set</h2>
+  <div class="finds">
+    <div class="find">
+      <h3>Prefill priority starves decodes, one request at a time</h3>
+      <p>SGLang runs a prefill batch whenever it can build one, and sglang-neuron's <code>PrefillAdder</code> hooks put one request in it. When 48 requests arrive together, that is 48 prefill forwards back to back, and the first request waits <b data-v="burst|0|longest_decode_stall_ms|ms"></b> for its second token.</p>
+      <p class="fix">Set <code>--prefill-decode-interval 1</code>. It is an upstream SGLang option and sglang-neuron does not refuse it. After each prefill it runs one decode round first. The stall drops to <b data-v="burst|1|longest_decode_stall_ms|ms"></b>, throughput goes from <b data-v="burst|0|output_tok_per_s|int"></b> to <b data-v="burst|1|output_tok_per_s|int"></b> tok/s, and median TTFT rises from <b data-v="burst|0|ttft_p50_ms|ms"></b> to <b data-v="burst|1|ttft_p50_ms|ms"></b>.</p>
+      <button type="button" data-go="burst|0">Show this run</button>
+    </div>
+    <div class="find">
+      <h3>Chunk size does not shorten the stall; the interval does</h3>
+      <p>A chunked request keeps the prefill pass to itself until its last chunk. A 24k-token document freezes running decodes for <b data-v="long_prompt_chunking|0|longest_decode_stall_ms|ms"></b> with 2048-token chunks and <b data-v="long_prompt_chunking|1|longest_decode_stall_ms|ms"></b> with 8192.</p>
+      <p class="fix">With <code>--prefill-decode-interval 1</code>, a decode round runs between chunks. The stall drops to <b data-v="long_prompt_chunking|2|longest_decode_stall_ms|ms"></b> and ITL p99 from <b data-v="long_prompt_chunking|0|itl_p99_ms|ms"></b> to <b data-v="long_prompt_chunking|2|itl_p99_ms|ms"></b>. The cost is median TTFT: <b data-v="long_prompt_chunking|0|ttft_p50_ms|ms"></b> becomes <b data-v="long_prompt_chunking|2|ttft_p50_ms|ms"></b>, because the document now holds the prefill pass across the decode rounds between its chunks, and chats wait behind it.</p>
+      <button type="button" data-go="long_prompt_chunking|2">Show this run</button>
+    </div>
+    <div class="find">
+      <h3><code>--context-length</code> sets the price of every decode step</h3>
+      <p>A decode graph reads its whole context for every padded row, and the ladder only offers the context, its half and its quarter. With the same ~1.75k-token requests, going from 8k to 128k cuts throughput from <b data-v="decode_context|0|output_tok_per_s|int"></b> to <b data-v="decode_context|2|output_tok_per_s|int"></b> tok/s. <b data-v="decode_context|2|decode_kv_read_waste|pct"></b> of the KV the decodes read is padding. 32k without the ladder costs the same as 128k with it.</p>
+      <p class="fix">Set <code>--context-length</code> to what the traffic needs, and serve long contexts on their own replicas. Qwen3, Qwen3-MoE, GLM-4 and DeepSeek-V2 compile the ladder; models without it read the full context every step.</p>
+      <button type="button" data-go="decode_context|2">Show this run</button>
+    </div>
+    <div class="find">
+      <h3>Small prefill tiles come by default, unless the model prefills whole chunks</h3>
+      <p>The plugin compiles every KV segment tile below the chunk, so a ~400-token chat prompt pads to 512: <b data-v="bucket_padding|0|prefill_padding_waste|pct"></b> padding with an 8192 chunk. A model that compiles the chunk alone (GPT-OSS, and Qwen3.5 dense) pads every prompt to the chunk: <b data-v="bucket_padding|1|prefill_padding_waste|pct"></b> padding, <b data-v="bucket_padding|1|output_tok_per_s|int"></b> vs <b data-v="bucket_padding|0|output_tok_per_s|int"></b> tok/s.</p>
+      <p class="fix">For a chunk-only model, keep <code>--chunked-prefill-size</code> small: 2048 gives <b data-v="bucket_padding|2|output_tok_per_s|int"></b> tok/s here.</p>
+      <button type="button" data-go="bucket_padding|1">Show this run</button>
+    </div>
+    <div class="find">
+      <h3>Admission reserves what clients ask for, not what they use</h3>
+      <p>The prefill budget holds back part of each running request's remaining <code>max_new_tokens</code> (scaled by <code>new_token_ratio</code>). Same pool and traffic: when clients send 6144 instead of the real ~250, peak running drops from <b data-v="max_new_tokens_reservation|0|max_running|int"></b> to <b data-v="max_new_tokens_reservation|2|max_running|int"></b> and median TTFT rises from <b data-v="max_new_tokens_reservation|0|ttft_p50_ms|ms"></b> to <b data-v="max_new_tokens_reservation|2|ttft_p50_ms|ms"></b>. With exact limits the ratio decays until the pool overfills and a request is retracted. Its worst token gap is <b data-v="max_new_tokens_reservation|0|max_token_gap_max_ms|ms"></b>.</p>
+      <p class="fix">Have clients send realistic <code>max_new_tokens</code>. <code>--schedule-conservativeness</code> scales the reservation; it is not measured here.</p>
+      <button type="button" data-go="max_new_tokens_reservation|2">Show this run</button>
+    </div>
+    <div class="find">
+      <h3>Prefix caching pays because the remainder lands in a small tile</h3>
+      <p>A radix hit starts the chunk at the hit's page, and the ~300 new tokens run in the 512 tile. Median TTFT drops from <b data-v="prefix_caching|0|ttft_p50_ms|ms"></b> without the radix cache to <b data-v="prefix_caching|1|ttft_p50_ms|ms"></b>. On a chunk-only model the remainder pads back to the chunk, and median TTFT is <b data-v="prefix_caching|3|ttft_p50_ms|ms"></b>.</p>
+      <p class="fix">Keep the radix cache on. <code>lpm</code> matched <code>fcfs</code> here, with 4 prefixes that stay cached.</p>
+      <button type="button" data-go="prefix_caching|1">Show this run</button>
+    </div>
+  </div>
+</div></section>
+
+<style>
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+th{font-weight:700;color:var(--mute);font-size:13px}
+td.num{font-variant-numeric:tabular-nums}
+tr.cur td{background:var(--soft);font-weight:700}
+tr[data-go]{cursor:pointer}
+</style>
+<section class="band" style="background:var(--soft)"><div class="wrap">
+  <h2>Every run</h2>
+  <p class="small mute">Click a row to open it above. Stall is the longest stretch of back-to-back prefill steps while decodes were running. Decode KV waste is the share of KV a decode graph reads beyond the rows' real lengths.</p>
+  <div class="scroll" style="margin-top:12px"><table id="tbl"><thead><tr><th>Scenario</th><th>Variant</th><th>tok/s</th><th>TTFT p50</th><th>TTFT p99</th><th>ITL p99</th><th>Worst gap</th><th>Stall</th><th>Padding</th><th>Decode KV waste</th><th>Peak run / cap</th><th>Peak KV</th></tr></thead><tbody></tbody></table></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>How this was built</h2>
+  <p>The harness publishes SGLang <code>ServerArgs</code>, installs sglang-neuron's own <code>PrefillAdder</code> hooks through SGLang's <code>HookRegistry</code> (after checking the plugin's md5 pins), builds a real <code>ReqToTokenPool</code>, paged KV allocator and <code>RadixCache</code>, and calls the real <code>Scheduler.get_next_batch_to_run</code> on a scheduler object that carries only the attributes those methods read. Results go through SGLang's <code>SchedulerBatchResultProcessor</code>, so finishing, KV release and radix insertion are SGLang's own. The model forward is faked: each request samples EOS at its target length. Buckets come from sglang-neuron's <code>BucketConfig.build</code>. A step's duration comes from the vllm lab's cost model (8B params, bf16, 667 TFLOP/s and 2.9 TB/s per Trn2 chip, 45% prefill MFU, 1.5 ms per step); a decode step is charged for reading its padded batch times its context bucket. Absolute times are estimates. The overlap (async) loop, PD disaggregation, DP attention, HiCache, LoRA, speculative decoding and grammar are not exercised.</p>
+</div></section>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const probe=document.createElement("span");probe.style.display="none";document.body.appendChild(probe);
+const css=n=>{probe.style.color=`var(${n})`;return getComputedStyle(probe).color;};
+const fmtMs=v=>v==null?"–":v>=10000?(v/1000).toFixed(1)+" s":v>=1000?(v/1000).toFixed(2)+" s":Math.round(v)+" ms";
+const fmt={int:v=>Math.round(v).toLocaleString(),ms:fmtMs,pct:v=>Math.round(v*100)+"%"};
+let INDEX=[],cache={},cur={s:0,v:0},run=null,view=null,drag=null,rstep=0,timer=null;
+
+const pick=(name)=>INDEX.findIndex(e=>e.name===name);
+function fillValues(){
+  document.querySelectorAll("[data-v]").forEach(el=>{
+    const [s,v,k,f]=el.dataset.v.split("|");const e=INDEX[pick(s)];if(!e)return;
+    const val=e.variants[+v].summary[k];
+    if(f==="delta0"){const b=e.variants[0].summary[k];el.textContent=Math.round((1-val/b)*100)+"%";}
+    else el.textContent=fmt[f](val);
+  });
+}
+function buildTable(){
+  const rows=[];
+  INDEX.forEach((e,si)=>e.variants.forEach((v,vi)=>{const m=v.summary;
+    rows.push(`<tr data-go="${si}|${vi}" class="${si===cur.s&&vi===cur.v?"cur":""}"><td>${esc(e.name.replace(/_/g," "))}</td><td>${esc(v.label)}</td><td class="num">${fmt.int(m.output_tok_per_s)}</td><td class="num">${fmtMs(m.ttft_p50_ms)}</td><td class="num">${fmtMs(m.ttft_p99_ms)}</td><td class="num">${fmtMs(m.itl_p99_ms)}</td><td class="num">${fmtMs(m.max_token_gap_max_ms)}</td><td class="num">${fmtMs(m.longest_decode_stall_ms)}</td><td class="num">${fmt.pct(m.prefill_padding_waste)}</td><td class="num">${fmt.pct(m.decode_kv_read_waste)}</td><td class="num">${m.max_running} / ${v.config.max_running_requests}</td><td class="num">${fmt.pct(m.peak_kv_util)}</td></tr>`);}));
+  $("#tbl tbody").innerHTML=rows.join("");
+}
+function renderPicker(){
+  $("#scen").innerHTML=INDEX.map((e,i)=>`<button type="button" aria-pressed="${i===cur.s}" data-s="${i}">${esc(e.name.replace(/_/g," "))}</button>`).join("");
+  const e=INDEX[cur.s];$("#sdesc").textContent=e.description+` (${e.n_requests} requests)`;
+  $("#vars").innerHTML=e.variants.map((v,i)=>`<button type="button" aria-pressed="${i===cur.v}" data-v="${i}">${esc(v.label)}</button>`).join("");
+}
+function renderFigs(){
+  const e=INDEX[cur.s],m=e.variants[cur.v].summary,b=e.variants[0].summary,base=cur.v>0;
+  const d=(k,lowGood)=>{if(!base||!b[k])return"";const r=m[k]/b[k]-1;if(Math.abs(r)<.02)return"";const good=lowGood?r<0:r>0;return `<i class="${good?"up":"dn"}">${r>0?"+":""}${Math.round(r*100)}% vs first</i>`;};
+  const F=[["Output tokens/s",fmt.int(m.output_tok_per_s),d("output_tok_per_s",false)],["TTFT p50",fmtMs(m.ttft_p50_ms),d("ttft_p50_ms",true)],["TTFT p99",fmtMs(m.ttft_p99_ms),d("ttft_p99_ms",true)],["Longest decode stall",fmtMs(m.longest_decode_stall_ms),d("longest_decode_stall_ms",true)],["Prefill padding",fmt.pct(m.prefill_padding_waste),d("prefill_padding_waste",true)],["Decode KV read waste",fmt.pct(m.decode_kv_read_waste),d("decode_kv_read_waste",true)],["Peak running / cap",`${m.max_running} / ${e.variants[cur.v].config.max_running_requests}`,""]];
+  $("#figs").innerHTML=F.map(f=>`<div class="fg"><span>${f[0]}</span><b>${f[1]}</b>${f[2]||"<i>&nbsp;</i>"}</div>`).join("");
+}
+async function loadRun(){
+  const v=INDEX[cur.s].variants[cur.v];$("#load").style.display="grid";
+  if(!cache[v.id]){const r=await fetch("data/"+v.id+".json");cache[v.id]=await r.json();}
+  run=cache[v.id];const S=run.steps,n=S.t.length;
+  run.tEnd=Math.max(S.t[n-1]+S.d[n-1],...run.reqs.map(r=>r.fin||0));
+  run.maxP=Math.max(1,...S.p.filter((_,i)=>S.k[i]===0));run.maxB=Math.max(1,...S.p.filter((_,i)=>S.k[i]===1));
+  run.maxQ=Math.max(1,...S.w,...S.r);
+  view=[0,run.tEnd];$("#load").style.display="none";draw();setupReplay();
+}
+function select(s,v){cur={s,v};renderPicker();renderFigs();buildTable();loadRun();}
+
+const cv=$("#cv"),fw=$("#fw"),L=64;
+function lanes(H){const top=10,steps=64,q=70,kv=34,gap=12;return{steps:[top,steps],q:[top+steps+gap,q],kv:[top+steps+q+2*gap,kv],req:[top+steps+q+kv+3*gap+6,H-(top+steps+q+kv+3*gap+6)-24]};}
+function draw(){
+  if(!run)return;const dpr=devicePixelRatio||1,W=fw.clientWidth,H=fw.clientHeight;
+  cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext("2d");g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  const C={red:css("--red"),blue:css("--blue"),amber:css("--amber"),green:css("--green"),ink:css("--ink"),mute:css("--mute"),line:css("--line")};
+  const [t0,t1]=view,R=W-12,x=t=>L+(t-t0)/(t1-t0)*(R-L),ly=lanes(H),S=run.steps,n=S.t.length;
+  g.font="13px Figtree, system-ui";g.fillStyle=C.mute;g.textBaseline="middle";
+  [["Steps",ly.steps],["Queues",ly.q],["KV",ly.kv],["Requests",ly.req]].forEach(([s,[y,h]])=>g.fillText(s,6,y+Math.min(h,40)/2));
+  // steps
+  let [sy,sh]=ly.steps;
+  for(let i=0;i<n;i++){const a=S.t[i],b=a+S.d[i];if(b<t0||a>t1)continue;const xa=x(a),w=Math.max(.6,x(b)-xa);
+    if(S.k[i]===0){const hp=sh*S.p[i]/run.maxP,ha=sh*S.a[i]/run.maxP;g.globalAlpha=.28;g.fillStyle=C.red;g.fillRect(xa,sy+sh-hp,w,hp);g.globalAlpha=1;g.fillRect(xa,sy+sh-ha,w,ha);
+      if(S.s[i]>0){g.fillStyle=C.amber;g.fillRect(xa,sy+sh+2,w,4);}}
+    else if(S.k[i]===1){const hb=Math.max(2,sh*S.p[i]/run.maxB);g.fillStyle=C.blue;g.globalAlpha=.85;g.fillRect(xa,sy+sh-hb,w,hb);g.globalAlpha=1;}}
+  // queues
+  const [qy,qh]=ly.q,qsc=v=>qy+qh-qh*v/run.maxQ;
+  const line=(arr,col,wd)=>{g.strokeStyle=col;g.lineWidth=wd;g.beginPath();let st=false;for(let i=0;i<n;i++){const a=S.t[i];if(a+S.d[i]<t0||a>t1)continue;const X=x(Math.max(a,t0)),Y=qsc(arr[i]);if(!st){g.moveTo(X,Y);st=true}else g.lineTo(X,Y);g.lineTo(x(Math.min(a+S.d[i],t1)),Y);}g.stroke();};
+  const cap=run.cap;g.setLineDash([4,4]);g.strokeStyle=C.mute;g.lineWidth=1;g.beginPath();g.moveTo(L,qsc(cap));g.lineTo(R,qsc(cap));g.stroke();g.setLineDash([]);
+  line(S.w,C.ink,1.5);line(S.r,C.blue,2);
+  g.fillStyle=C.mute;g.textAlign="right";g.fillText(`cap ${cap}`,R-2,qsc(cap)-8);g.textAlign="left";
+  // kv
+  const [ky,kh]=ly.kv;g.fillStyle=C.line;g.fillRect(L,ky,R-L,kh);g.fillStyle=C.green;
+  for(let i=0;i<n;i++){const a=S.t[i],b=a+S.d[i];if(b<t0||a>t1)continue;const f=S.kv[i]/run.kv_total;g.fillRect(x(a),ky+kh*(1-f),Math.max(.6,x(b)-x(a)),kh*f);}
+  // requests
+  const [ry,rh]=ly.req,rq=run.reqs,rH=rh/rq.length,th=Math.max(1,Math.min(rH*.7,8));
+  rq.forEach((r,i)=>{const y=ry+i*rH+(rH-th)/2;const seg=(a,b,col,al)=>{if(a==null||b==null||b<t0||a>t1)return;g.globalAlpha=al;g.fillStyle=col;const xa=x(Math.max(a,t0));g.fillRect(xa,y,Math.max(.8,x(Math.min(b,t1))-xa),th);g.globalAlpha=1;};
+    seg(r.arr,r.adm,C.mute,.35);seg(r.adm,r.ft,C.red,1);seg(r.ft,r.fin,C.blue,.55);r.stalls.forEach(s=>seg(s[0],s[1],C.amber,1));});
+  // axis
+  g.fillStyle=C.mute;g.textAlign="center";const span=t1-t0,stepT=[50,100,250,500,1000,2000,5000,10000,20000,50000].find(s=>span/s<=(W<520?4:8))||100000;
+  for(let t=Math.ceil(t0/stepT)*stepT;t<=t1;t+=stepT)g.fillText(fmtMs(t),x(t),H-10);
+  g.textAlign="left";
+  if(drag&&drag.x1!=null){g.fillStyle=C.blue;g.globalAlpha=.12;g.fillRect(Math.min(drag.x0,drag.x1),0,Math.abs(drag.x1-drag.x0),H);g.globalAlpha=1;}
+}
+const tAt=px=>view[0]+(px-L)/(fw.clientWidth-12-L)*(view[1]-view[0]);
+function stepAt(t){const S=run.steps.t;let lo=0,hi=S.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(S[m]<=t)lo=m;else hi=m-1;}return lo;}
+fw.addEventListener("pointerdown",e=>{if(!run)return;const px=e.offsetX;if(px<L)return;drag={x0:px,x1:null};});
+fw.addEventListener("pointermove",e=>{if(!run)return;const px=e.offsetX;if(drag){drag.x1=px;draw();return;}
+  const tip=$("#tip");if(px<L){tip.style.display="none";return;}const i=stepAt(tAt(px)),S=run.steps,k=["Prefill","Decode","Idle"][S.k[i]];
+  tip.innerHTML=`<b>Step ${i} · ${k}</b><br>${fmtMs(S.t[i])} → ${fmtMs(S.t[i]+S.d[i])}<br>`+(S.k[i]===0?`${S.a[i]} tokens, padded to ${S.p[i]}<br>${S.s[i]} decodes hidden`:S.k[i]===1?`batch ${S.a[i]}, padded to ${S.p[i]}`:"")+`<br>waiting ${S.w[i]} · running ${S.r[i]}<br>KV ${Math.round(S.kv[i]/run.kv_total*100)}%`;
+  tip.style.display="block";const tw=tip.offsetWidth;tip.style.left=Math.min(px+14,fw.clientWidth-tw-6)+"px";tip.style.top=Math.max(6,e.offsetY-40)+"px";});
+fw.addEventListener("pointerleave",()=>{$("#tip").style.display="none";});
+addEventListener("pointerup",()=>{if(!drag)return;const d=drag;drag=null;if(d.x1!=null&&Math.abs(d.x1-d.x0)>8){const a=tAt(Math.min(d.x0,d.x1)),b=tAt(Math.max(d.x0,d.x1));view=[Math.max(0,a),b];}draw();});
+$("#reset").addEventListener("click",()=>{if(run){view=[0,run.tEnd];draw();}});
+const ro=new ResizeObserver(()=>draw());ro.observe(fw);
+
+// replay
+function setupReplay(){stop();const D=run.detail;$("#slider").max=Math.max(0,D.length-1);rstep=0;$("#slider").value=0;showStep();}
+function chip(id,cls,extra){return `<span class="chip ${cls}">${esc(id)}${extra?" · "+esc(extra):""}</span>`;}
+function chips(items,max=48){if(!items.length)return '<span class="mute small">none</span>';return items.slice(0,max).map(([id,cls,ex])=>chip(id,cls,ex)).join("")+(items.length>max?`<span class="chip">+${items.length-max} more</span>`:"");}
+function showStep(){
+  const D=run.detail;if(!D.length)return;const s=D[rstep];
+  $("#stepno").textContent=`step ${s.i} of first ${D.length} · ${fmtMs(s.t)}`;
+  let say;
+  if(s.k==="prefill"){const id=s.prefill[0],pr=s.progress[id],pad=s.padded[id],tok=pr[0];const chunk=pad?`, padded to ${pad.toLocaleString()}`:"";
+    say=`Prefill forward for ${id} alone: tokens ${(s.info.prefix).toLocaleString()} to ${tok.toLocaleString()} of ${pr[1].toLocaleString()}${chunk}. `+(s.hidden.length?`${s.hidden.length} running decode${s.hidden.length>1?"s":""} hidden.`:"No decodes running.");}
+  else if(s.k==="decode")say=`Decode step: ${s.decode.length} request${s.decode.length>1?"s":""} get one token each. `+(s.waiting.length?`${s.waiting.length} waiting: running cap, KV budget, or a prefill deferred by --prefill-decode-interval.`:"Nothing waiting.");
+  else say="Idle step: nothing scheduled.";
+  $("#say").textContent=say;
+  $("#lsched").innerHTML=chips([...s.prefill.map(id=>{const p=s.progress[id];return [id,"pre",p?`${p[0]}/${p[1]}`:""];}),...s.decode.map(id=>[id,"dec",""])]);
+  $("#lhid").innerHTML=chips(s.hidden.map(id=>[id,"hid",""]));
+  $("#lwait").innerHTML=chips(s.waiting.map(id=>[id,"wait",""]));
+  const pre=new Set(s.prefill.filter(id=>{const p=s.progress[id];return p&&p[0]<p[1];}));
+  $("#lrun").innerHTML=chips(s.running.map(id=>[id,pre.has(id)?"pre":"dec",""]));
+  $("#slider").value=rstep;
+}
+function stop(){if(timer){clearInterval(timer);timer=null;$("#play").textContent="Play";}}
+$("#slider").addEventListener("input",e=>{stop();rstep=+e.target.value;showStep();});
+$("#prev").addEventListener("click",()=>{stop();rstep=Math.max(0,rstep-1);showStep();});
+$("#next").addEventListener("click",()=>{stop();rstep=Math.min(run.detail.length-1,rstep+1);showStep();});
+$("#play").addEventListener("click",()=>{if(timer){stop();return;}$("#play").textContent="Pause";timer=setInterval(()=>{if(rstep>=run.detail.length-1){stop();return;}rstep++;showStep();},350);});
+
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-s]");if(b&&b.closest("#scen")){select(+b.dataset.s,0);return;}
+  const v=e.target.closest("#vars [data-v]");if(v){select(cur.s,+v.dataset.v);return;}
+  const g=e.target.closest("[data-go]");if(g){const [a,c]=g.dataset.go.split("|");const si=isNaN(+a)?pick(a):+a;select(si,+c);scrollTo({top:0,behavior:"smooth"});}
+});
+fetch("data/index.json").then(r=>r.json()).then(ix=>{INDEX=ix;fillValues();select(0,0);}).catch(()=>{$("#load").textContent="Could not load the run data.";});
+}
+</script>
+</body>
+</html>
