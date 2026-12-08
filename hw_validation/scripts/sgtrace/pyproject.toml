@@ -1,0 +1,8 @@
+[project]
+name = "sgtrace"
+version = "0.1.0"
+[project.entry-points."sglang.srt.plugins"]
+sgtrace = "sgtrace:register"
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

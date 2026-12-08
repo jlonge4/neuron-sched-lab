@@ -1,0 +1,54 @@
+[hw] max_model_len_admission / max_model_len=32k (cap 4): 155 requests, kv_blocks=4096
+[hw] engine built in 792s; scheduler=NeuronScheduler buckets=[2048] seqs=[1, 2, 4, 8, 16, 32] max_kv_concurrent=4
+[hw] step 200 t=5.0s waiting=16 running=4
+[hw] step 400 t=9.1s waiting=38 running=4
+[hw] step 600 t=13.4s waiting=63 running=4
+[hw] step 800 t=17.6s waiting=93 running=4
+[hw] step 1000 t=22.0s waiting=116 running=4
+[hw] step 1200 t=26.1s waiting=133 running=4
+[hw] step 1400 t=30.3s waiting=132 running=4
+[hw] step 1600 t=34.5s waiting=128 running=4
+[hw] step 1800 t=38.8s waiting=125 running=4
+[hw] step 2000 t=43.1s waiting=121 running=4
+[hw] step 2200 t=47.4s waiting=117 running=4
+[hw] step 2400 t=51.6s waiting=113 running=4
+[hw] step 2600 t=55.8s waiting=111 running=4
+[hw] step 2800 t=60.0s waiting=109 running=4
+[hw] step 3000 t=64.4s waiting=105 running=4
+[hw] step 3200 t=68.6s waiting=104 running=4
+[hw] step 3400 t=72.8s waiting=99 running=4
+[hw] step 3600 t=77.1s waiting=97 running=4
+[hw] step 3800 t=81.3s waiting=94 running=4
+[hw] step 4000 t=85.7s waiting=89 running=4
+[hw] step 4200 t=89.9s waiting=86 running=4
+[hw] step 4400 t=94.0s waiting=84 running=4
+[hw] step 4600 t=98.3s waiting=80 running=4
+[hw] step 4800 t=102.4s waiting=80 running=4
+[hw] step 5000 t=106.6s waiting=76 running=4
+[hw] step 5200 t=111.0s waiting=71 running=4
+[hw] step 5400 t=115.2s waiting=69 running=4
+[hw] step 5600 t=119.5s waiting=67 running=4
+[hw] step 5800 t=123.7s waiting=64 running=4
+[hw] step 6000 t=128.0s waiting=62 running=4
+[hw] step 6200 t=132.3s waiting=59 running=4
+[hw] step 6400 t=136.6s waiting=56 running=2
+[hw] step 6600 t=141.0s waiting=52 running=4
+[hw] step 6800 t=145.3s waiting=48 running=4
+[hw] step 7000 t=149.5s waiting=46 running=4
+[hw] step 7200 t=153.7s waiting=45 running=4
+[hw] step 7400 t=157.9s waiting=42 running=4
+[hw] step 7600 t=162.3s waiting=38 running=4
+[hw] step 7800 t=166.6s waiting=35 running=4
+[hw] step 8000 t=170.9s waiting=31 running=4
+[hw] step 8200 t=175.1s waiting=28 running=4
+[hw] step 8400 t=179.3s waiting=25 running=4
+[hw] step 8600 t=183.6s waiting=21 running=4
+[hw] step 8800 t=187.7s waiting=18 running=4
+[hw] step 9000 t=191.9s waiting=16 running=4
+[hw] step 9200 t=196.3s waiting=12 running=4
+[hw] step 9400 t=200.6s waiting=7 running=4
+[hw] step 9600 t=204.7s waiting=6 running=4
+[hw] step 9800 t=209.0s waiting=2 running=4
+[hw] step 10000 t=213.2s waiting=0 running=4
+[hw] summary {"requests_finished": 155, "makespan_s": 215.23133423449997, "output_tok_per_s": 184.99165161806536, "req_per_s": 0.7201553646976122, "ttft_p50_ms": 92154.82702010556, "ttft_p99_ms": 184003.6756169006, "queue_p50_ms": 92056.88982500939, "itl_p50_ms": 20.438421983271837, "itl_p99_ms": 57.44894072413449, "max_token_gap_p50_ms": 118.99776291102171, "max_token_gap_max_ms": 183.62970394082
+exit=0

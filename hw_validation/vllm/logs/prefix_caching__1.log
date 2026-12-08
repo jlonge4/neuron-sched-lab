@@ -1,0 +1,11 @@
+[hw] prefix_caching / prefix cache, default buckets [4096]: 93 requests, kv_blocks=8192
+[hw] engine built in 86s; scheduler=NeuronScheduler buckets=[4096] seqs=[1, 2, 4, 8, 16, 32] max_kv_concurrent=16
+[hw] step 200 t=8.4s waiting=12 running=16
+[hw] step 400 t=15.7s waiting=29 running=16
+[hw] step 600 t=22.9s waiting=40 running=16
+[hw] step 800 t=29.6s waiting=27 running=16
+[hw] step 1000 t=36.3s waiting=14 running=16
+[hw] step 1200 t=42.6s waiting=0 running=15
+[hw] step 1400 t=47.0s waiting=0 running=3
+[hw] summary {"requests_finished": 93, "makespan_s": 47.55427242795633, "output_tok_per_s": 402.7188099452755, "req_per_s": 1.9556602435857462, "ttft_p50_ms": 8068.723108126202, "ttft_p99_ms": 20793.97218781769, "queue_p50_ms": 8017.001391128057, "itl_p50_ms": 29.05713301151991, "itl_p99_ms": 272.24800805561244, "max_token_gap_p50_ms": 275.438976008445, "max_token_gap_max_ms": 967.5685558468103, "
+exit=0

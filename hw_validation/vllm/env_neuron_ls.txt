@@ -1,0 +1,9 @@
+instance-type: trn2.3xlarge
+instance-id: i-0d035c290fe05b004
+logical-neuroncore-config: 2
++--------+--------+----------+--------+--------------+----------+------+
+| NEURON | NEURON |  NEURON  | NEURON |     PCI      |   CPU    | NUMA |
+| DEVICE | CORES  | CORE IDS | MEMORY |     BDF      | AFFINITY | NODE |
++--------+--------+----------+--------+--------------+----------+------+
+| 0      | 4      | 0-3      | 96 GB  | 0000:33:00.0 | 0-11     | 0    |
++--------+--------+----------+--------+--------------+----------+------+

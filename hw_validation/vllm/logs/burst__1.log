@@ -1,0 +1,11 @@
+[hw] burst / max_num_seqs=8: 48 requests, kv_blocks=8192
+[hw] engine built in 480s; scheduler=NeuronScheduler buckets=[2048] seqs=[1, 2, 4, 8] max_kv_concurrent=32
+[hw] step 200 t=3.9s waiting=37 running=8
+[hw] step 400 t=7.6s waiting=31 running=8
+[hw] step 600 t=11.2s waiting=23 running=8
+[hw] step 800 t=14.9s waiting=13 running=8
+[hw] step 1000 t=18.7s waiting=4 running=8
+[hw] step 1200 t=22.2s waiting=0 running=5
+[hw] step 1400 t=25.0s waiting=0 running=1
+[hw] summary {"requests_finished": 48, "makespan_s": 25.219760173000395, "output_tok_per_s": 379.46435391742494, "req_per_s": 1.9032694867331659, "ttft_p50_ms": 10667.091502458788, "ttft_p99_ms": 20038.46490515163, "queue_p50_ms": 10602.528710965998, "itl_p50_ms": 16.686114948242903, "itl_p99_ms": 71.9759939238429, "max_token_gap_p50_ms": 112.97799600288272, "max_token_gap_max_ms": 524.64460115879
+exit=0

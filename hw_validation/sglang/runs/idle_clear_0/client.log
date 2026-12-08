@@ -1,0 +1,1 @@
+[trace] idle_clear_0 (interval 1, min-bs 1) sent 6: {'t0': 1, 't1': 1, 't2': 1, 't3': 1, 't4': 1, 't5': 1}

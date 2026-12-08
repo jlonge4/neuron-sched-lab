@@ -1,0 +1,13 @@
+[hw] max_model_len_admission / max_model_len=4k (cap 32): 155 requests, kv_blocks=4096
+[hw] engine built in 492s; scheduler=NeuronScheduler buckets=[2048] seqs=[1, 2, 4, 8, 16, 32] max_kv_concurrent=32
+[hw] step 200 t=5.0s waiting=0 running=19
+[hw] step 400 t=10.8s waiting=11 running=32
+[hw] step 600 t=16.6s waiting=28 running=32
+[hw] step 800 t=22.2s waiting=47 running=32
+[hw] step 1000 t=28.2s waiting=43 running=32
+[hw] step 1200 t=34.0s waiting=21 running=32
+[hw] step 1400 t=39.7s waiting=0 running=31
+[hw] step 1600 t=43.7s waiting=0 running=8
+[hw] step 1800 t=46.6s waiting=0 running=2
+[hw] summary {"requests_finished": 155, "makespan_s": 46.81535782749356, "output_tok_per_s": 850.4901350260961, "req_per_s": 3.3108793180893334, "ttft_p50_ms": 4829.600020286271, "ttft_p99_ms": 13625.666876826623, "queue_p50_ms": 4734.0320183174845, "itl_p50_ms": 23.102709092199802, "itl_p99_ms": 158.8097158819437, "max_token_gap_p50_ms": 204.70301900058985, "max_token_gap_max_ms": 579.94295097887
+exit=0

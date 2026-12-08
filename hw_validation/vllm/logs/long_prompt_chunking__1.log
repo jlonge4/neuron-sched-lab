@@ -1,0 +1,15 @@
+[hw] long_prompt_chunking / mnbt=8192 (3 chunks): 110 requests, kv_blocks=16384
+[hw] engine built in 116s; scheduler=NeuronScheduler buckets=[256, 512, 1024, 2048, 4096, 8192] seqs=[1, 2, 4, 8, 16, 32] max_kv_concurrent=16
+[hw] step 200 t=8.2s waiting=3 running=16
+[hw] step 400 t=17.4s waiting=36 running=16
+[hw] step 600 t=29.7s waiting=73 running=16
+[hw] step 800 t=40.3s waiting=60 running=16
+[hw] step 1000 t=50.9s waiting=50 running=16
+[hw] step 1200 t=61.5s waiting=38 running=16
+[hw] step 1400 t=72.1s waiting=26 running=16
+[hw] step 1600 t=81.6s waiting=14 running=16
+[hw] step 1800 t=91.9s waiting=3 running=16
+[hw] step 2000 t=101.9s waiting=0 running=4
+[hw] step 2200 t=105.1s waiting=0 running=1
+[hw] summary {"requests_finished": 110, "makespan_s": 106.81210651965236, "output_tok_per_s": 264.17417387801777, "req_per_s": 1.0298458066620106, "ttft_p50_ms": 27382.94961737455, "ttft_p99_ms": 65031.92686824022, "queue_p50_ms": 27325.774623346377, "itl_p50_ms": 45.669668121263385, "itl_p99_ms": 102.84155909903347, "max_token_gap_p50_ms": 1707.4166859965771, "max_token_gap_max_ms": 1729.27060816
+exit=0

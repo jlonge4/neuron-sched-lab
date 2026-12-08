@@ -1,0 +1,31 @@
+16:48:39 start burst 0
+16:50:14 done burst 0 exit=0
+16:50:14 start burst 1
+16:58:48 done burst 1 exit=0
+16:58:48 start bucket_padding 0
+17:17:22 done bucket_padding 0 exit=0
+17:17:22 start bucket_padding 1
+17:27:03 done bucket_padding 1 exit=0
+17:27:03 start bucket_padding 2
+17:35:51 done bucket_padding 2 exit=0
+17:35:51 start long_prompt_chunking 0
+17:44:23 done long_prompt_chunking 0 exit=0
+17:44:23 start long_prompt_chunking 1
+17:48:16 done long_prompt_chunking 1 exit=0
+17:48:16 start prefix_caching 0
+17:59:48 done prefix_caching 0 exit=0
+17:59:48 start prefix_caching 1
+18:02:12 done prefix_caching 1 exit=0
+18:02:12 start prefix_caching 2
+18:10:23 done prefix_caching 2 exit=0
+18:10:23 start max_model_len_admission 0
+18:20:00 done max_model_len_admission 0 exit=0
+18:20:00 start max_model_len_admission 1
+18:36:58 done max_model_len_admission 1 exit=0
+18:36:58 start max_model_len_admission 2
+18:46:07 done max_model_len_admission 2 exit=0
+18:46:07 start steady_4rps 0
+18:52:54 done steady_4rps 0 exit=0
+18:52:54 start steady_4rps 2
+19:00:37 done steady_4rps 2 exit=0
+ALLDONE
