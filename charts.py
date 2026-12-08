@@ -21,7 +21,7 @@ ROOT = Path(__file__).parent
 # reference palette (light): categorical slots + text inks
 BLUE, ORANGE, YELLOW = "#257de0", "#f47230", "#f2a600"
 QUEUED = "#d0d0d0"
-STALL_MS = 250   # a gap between two tokens of one request this long is drawn as a stall
+STALL_MS = 500   # a gap between two tokens of one request this long is drawn as a stall
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
 
 plt.rcParams.update({
@@ -95,7 +95,7 @@ def timelines(lab: str, name: str, variants: list, out: Path, heading: str):
     ax.set_xlabel("time (s, cost model)")
     fig.legend(handles=[Patch(color=ORANGE, label="prefill step / waiting for first token"),
                         Patch(color=BLUE, label="decode step / decoding"),
-                        Patch(color=YELLOW, label=f"stall: no token for {STALL_MS} ms or more"),
+                        Patch(color=YELLOW, label=f"stall: no token for {STALL_MS / 1000:g} s or more"),
                         Patch(color=QUEUED, label="queued")],
                loc="lower center", ncol=2, frameon=False, bbox_to_anchor=(0.5, 0.0))
     fig.suptitle(heading, x=0.07, y=1 - 0.18 / fig.get_figheight(), ha="left", va="top",

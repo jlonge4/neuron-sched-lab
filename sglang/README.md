@@ -78,7 +78,7 @@ Top: the default, one prefill forward per request, back to back. Bottom: `--pref
 
 ![Long documents among chat traffic](charts/long_prompt_timeline.png)
 
-With `--prefill-decode-interval 1` (bottom), decode rounds run between the document's chunks, so the stall bands disappear.
+With `--prefill-decode-interval 1` (bottom), a decode round runs between each pair of the document's chunks. While it prefills, running requests get a token about every 0.3 s instead of freezing for 2 to 4.5 s, under the 0.5 s mark the chart draws as a stall.
 
 ## Findings
 
