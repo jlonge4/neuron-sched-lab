@@ -12,6 +12,13 @@ objects:
   queue      S.waiting_queue, in order. Under a policy other than fcfs the scheduler re-sorts the
              queue each pass, an order the spec does not model, so it is logged in arrival order.
   remaining  S._prefill_decode_interval_remaining
+  pending    overlap loop: the launched batches whose results are not processed yet (result_queue),
+             each as its kind, its requests, and the requests whose last chunk it carries
+  mid        overlap loop: the pass has launched, or found nothing to launch, and processes the
+             previous result next
+
+Under the overlap loop (run_overlap) chunks count at launch, the scheduler's own view; the events are
+"launch", "process", "plan" (nothing launched while a result is queued), "arrive" and "idle".
 
 A pass of update_running_batch that retracts k requests is logged as k events, one per request
 in retraction order; nothing else changes during a retraction, so each is an exact projection.
@@ -31,14 +38,17 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from .harness import EngineCfg, run
+from .harness import EngineCfg, run, run_overlap
 
 MAX_EVENTS = 800
 
 
 class Recorder:
-    def __init__(self, fcfs: bool = True):
+    def __init__(self, fcfs: bool = True, overlap: bool = False):
         self.fcfs = fcfs
+        self.overlap = overlap
+        self.pending: list = []      # overlap: launched, not processed: {kind, reqs, last}
+        self.mid = False
         self.ids: dict = {}          # rid -> 1..N, by arrival
         self.reqs: dict = {}         # rid -> Req
         self.chunks: dict = {}
@@ -71,7 +81,7 @@ class Recorder:
         if not self.fcfs:
             queue.sort(key=lambda rid: self.ids[rid])
         return {"phase": phase, "chunks": dict(self.chunks), "out": out, "life": dict(self.life),
-                "queue": queue,
+                "queue": queue, "pending": [dict(b) for b in self.pending], "mid": self.mid,
                 "remaining": int(S._prefill_decode_interval_remaining)}
 
     def _wrap(self, S):
@@ -119,15 +129,36 @@ class Recorder:
             self.chunks[obj.rid] = 0
             self.life[obj.rid] = 1
             self.life_chunks[obj.rid] = [0]
-        elif event == "prefill":
+        elif event == "prefill" and not self.overlap:
             for r in obj.reqs:
                 self.chunks[r.rid] += 1
                 self.life_chunks[r.rid][-1] += 1
+        elif event == "launch":
+            prefill = obj.forward_mode.is_extend()
+            if prefill:
+                for r in obj.reqs:
+                    self.chunks[r.rid] += 1
+                    self.life_chunks[r.rid][-1] += 1
+            self.pending.append({"kind": "prefill" if prefill else "decode",
+                                 "reqs": [r.rid for r in obj.reqs],
+                                 "last": [r.rid for r in obj.reqs if prefill and r is not obj.chunked_req]})
+            self.mid = len(self.pending) == 2
+        elif event == "plan":
+            self.mid = True
+        elif event == "process":
+            self.pending.pop(0)
+            self.mid = False
+        if self.overlap and event != "launch" and len(self.pending) != len(S.result_queue):
+            self.anomalies.append(f"{event}: {len(self.pending)} pending, result_queue {len(S.result_queue)}")
         self._log(event, self.state(S))
 
 
 def _tla_str_tuple(xs):
     return "<<" + ", ".join(f'"{x}"' for x in xs) + ">>"
+
+
+def _tla_set(xs):
+    return "{" + ", ".join(str(int(x)) for x in sorted(xs)) + "}"
 
 
 def _tla_int_tuple(xs):
@@ -151,11 +182,15 @@ def write_trace(out_dir: Path, name: str, cfg: EngineCfg, workload, rec: Recorde
         ou = [st["out"].get(rid, 0) for rid in order]
         lf = [st["life"].get(rid, 1) for rid in order]
         q = [num[rid] for rid in st["queue"]]
+        pend = ", ".join(f'[kind |-> "{b["kind"]}", reqs |-> {_tla_set(num[x] for x in b["reqs"])}, '
+                         f'last |-> {_tla_set(num[x] for x in b["last"])}]' for b in st.get("pending", []))
         return (f'[phase |-> {_tla_str_tuple(ph)}, chunks |-> {_tla_int_tuple(ch)}, '
                 f'out |-> {_tla_int_tuple(ou)}, life |-> {_tla_int_tuple(lf)}, '
-                f'queue |-> {_tla_int_tuple(q)}, remaining |-> {st["remaining"]}]')
+                f'queue |-> {_tla_int_tuple(q)}, remaining |-> {st["remaining"]}, '
+                f'pending |-> <<{pend}>>, mid |-> {"TRUE" if st.get("mid") else "FALSE"}]')
 
-    init = {"phase": {}, "chunks": {}, "out": {}, "life": {}, "queue": [], "remaining": 0}
+    init = {"phase": {}, "chunks": {}, "out": {}, "life": {}, "queue": [], "remaining": 0,
+            "pending": [], "mid": False}
     lines = [entry(init)] + [entry(st) for _, st in rec.events]
     kinds = ["init"] + [e for e, _ in rec.events]
     mod = f"Trace_{name}"
@@ -174,9 +209,10 @@ def write_trace(out_dir: Path, name: str, cfg: EngineCfg, workload, rec: Recorde
                f"    MaxRunning = {cfg.max_running_requests}\n    Interval = {cfg.prefill_decode_interval}\n"
                f"    MinBs = {cfg.prefill_decode_interval_min_bs}\n"
                f"    Fcfs = {'TRUE' if cfg.schedule_policy == 'fcfs' else 'FALSE'}\n    KvRefusal = TRUE\n"
+               f"    Overlap = {'TRUE' if getattr(rec, 'overlap', False) else 'FALSE'}\n"
                f"    StallBound = 1000000\n"
                f"    TrLog <- Log\nINIT TraceInit\nNEXT TraceNext\n"
-               f"INVARIANTS TypeOK QueueOK OneChunked WithinCap\n")
+               f"INVARIANTS TypeOK QueueOK OneChunked WithinCap InFlight DecodeAfterPrefill\n")
     (out_dir / f"{mod}.cfg").write_text(cfg_txt)
     return {"module": mod, "entries": len(lines), "requests": len(order)}
 
@@ -242,6 +278,22 @@ def trace_suite():
     yield ("lpm", "4 shared prefixes under --schedule-policy lpm",
            _reqs(12, 10, gap_ms=20, prompt=(600, 900), prefix_len=512, n_prefixes=3),
            [("lpm", replace(base, schedule_policy="lpm"))])
+    # the overlap loop (SGLang's default): run_overlap, logged with launch and process events
+    yield ("burst_overlap", "12 requests at once under the overlap loop",
+           _reqs(12, 1), [("default", base), ("--prefill-decode-interval 1", replace(base, prefill_decode_interval=1))])
+    yield ("arrivals_overlap", "16 requests arriving 40 ms apart under the overlap loop",
+           _reqs(16, 2, gap_ms=40), [("default", base)])
+    yield ("long_prompt_overlap", "a 3,000-token prompt among short ones under the overlap loop",
+           [*_reqs(3, 3, gap_ms=30, prompt=(100, 400), tag="a"),
+            *_reqs(1, 4, prompt=(3000, 3000), tag="L", start_ms=95),
+            *_reqs(4, 5, gap_ms=30, prompt=(100, 400), tag="b", start_ms=100)],
+           [("default", base), ("--prefill-decode-interval 1", replace(base, prefill_decode_interval=1))])
+    yield ("interval_overlap", "interval 2 with min-bs 3 under the overlap loop",
+           _reqs(12, 6), [("interval 2, min-bs 3", replace(base, prefill_decode_interval=2,
+                                                           prefill_decode_interval_min_bs=3))])
+    yield ("short_outputs_overlap", "one- and two-token outputs: requests finish while their result is in flight",
+           _reqs(8, 7, gap_ms=30, out=(1, 2)),
+           [("interval 1, min-bs 1", replace(base, prefill_decode_interval=1, prefill_decode_interval_min_bs=1))])
 
 
 def export(out_dir: Path, only: set) -> list:
@@ -253,8 +305,9 @@ def export(out_dir: Path, only: set) -> list:
         for k, v in enumerate(variants):
             label, cfg = v[0], v[1]
             vwl = v[2] if len(v) > 2 else wl
-            rec = Recorder(fcfs=cfg.schedule_policy == "fcfs")
-            res = run(cfg, vwl, observer=rec)
+            overlap = name.endswith("_overlap")
+            rec = Recorder(fcfs=cfg.schedule_policy == "fcfs", overlap=overlap)
+            res = (run_overlap if overlap else run)(cfg, vwl, observer=rec)
             full_chunks = {rid: list(v) for rid, v in rec.life_chunks.items()}
             info = write_trace(out_dir, f"{name}_{k}", cfg, vwl, rec, full_chunks, f"{name}: {label}")
             info.update(label=label, retractions=res["retractions"], idle_passes=res["idle_passes"],

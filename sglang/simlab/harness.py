@@ -477,3 +477,114 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             "buckets": {"prefill": pbuckets, "decode_bs": bbuckets, "decode_ctx": cbuckets},
             "steps": steps, "requests": out, "retractions": retractions,
             "idle_passes": total_idle_passes}
+
+
+def run_overlap(cfg: EngineCfg, workload: list[ReqSpec], observer=None, max_passes: int = 200000) -> dict:
+    """The overlap loop (Scheduler.event_loop_overlap, L2126), for trace validation: each pass plans and
+    launches the next batch, then processes the previous batch's result from SGLang's own result_queue,
+    with enable_skip_finishing_decode on. Time advances by each launched batch's cost-model step, and
+    requests arrive at their arrival times; no per-step records are kept.
+
+    observer(event, S, batch) is called after each arrival ("arrive"), launch ("launch"), result
+    processed ("process", the processed batch), a pass that launched nothing while a result was queued
+    ("plan"), and an idle pass with nothing queued that changed scheduler state ("idle")."""
+    from collections import deque
+
+    publish_args(cfg)
+    g = _sglang()
+    S = build_scheduler(cfg)
+    proc = _result_processor(S)
+    S.result_queue = deque()
+    S.enable_skip_finishing_decode = True
+    pending_specs = sorted(workload, key=lambda s: s.arrival_ms)
+    targets = {s.rid: s.output_len for s in workload}
+    sampled = {s.rid: 0 for s in workload}
+    prefixes: dict = {}
+    nxt = 0
+    idle_run = 0
+    t = 0.0
+    cost = CostModel()
+    bc = cfg.buckets()
+
+    def note(event, obj=None):
+        if observer is not None:
+            observer(event, S, obj)
+
+    def admit_all():
+        nonlocal nxt
+        while nxt < len(pending_specs) and pending_specs[nxt].arrival_ms <= t:
+            sp = pending_specs[nxt]
+            params = g.SamplingParams(max_new_tokens=sp.max_new_tokens or sp.output_len)
+            params.normalize(None)
+            params.verify(S.model_config.vocab_size)
+            r = g.Req(sp.rid, "", _prompt(sp, prefixes), params, eos_token_ids={EOS})
+            S._add_request_to_queue(r)
+            note("arrive", r)
+            nxt += 1
+
+    def pop_and_process():
+        b, res = S.result_queue.popleft()
+        if b.forward_mode.is_decode():
+            proc.process_batch_result_decode(b, res)
+        else:
+            proc.process_batch_result_prefill(b, res)
+        S.running_reqs.leave_finished()
+        note("process", b)
+
+    for _ in range(max_passes):
+        quiet = (not S.waiting_queue and S.running_batch.is_empty() and S.chunked_req is None
+                 and not S.result_queue and S.last_batch is None)
+        if quiet:
+            if nxt >= len(pending_specs):
+                break
+            t = max(t, pending_specs[nxt].arrival_ms)
+        admit_all()
+        remaining_before = S._prefill_decode_interval_remaining
+        plan = S.get_next_batch_to_run(S.running_batch, S.last_batch)
+        S.running_batch = plan.running_batch
+        batch = plan.batch_to_run
+        disable = S.is_disable_overlap_for_batch(batch, S.last_batch)
+        if disable:
+            pop_and_process()
+        if batch:
+            S.forward_ct += 1
+            S._join_launched_reqs(batch)
+            ids = []
+            for r in batch.reqs:
+                if batch.forward_mode.is_decode() or r is not batch.chunked_req:
+                    sampled[r.rid] += 1      # this forward samples a token for r
+                ids.append(EOS if sampled[r.rid] >= targets[r.rid] else TOKEN)
+            res = g.GenerationBatchResult(
+                logits_output=None, next_token_ids=g.torch.tensor(ids, dtype=g.torch.int64),
+                extend_input_len_per_req=[r.extend_len for r in batch.reqs] if batch.forward_mode.is_extend() else None,
+                extend_logprob_start_len_per_req=None, can_run_cuda_graph=True)
+            if batch.forward_mode.is_extend():
+                r0 = batch.reqs[0]
+                t += cost.prefill_ms(bc.prefill_bucket(r0.extend_len), r0.prefix_len)
+            else:
+                pbs = bc.seqs_bucket(len(batch.reqs))
+                longest = max(len(r.origin_input_ids) + len(r.output_ids) for r in batch.reqs)
+                t += cost.decode_ms(pbs, pbs * bc.decode_context(longest))
+            S.result_queue.append((batch.copy(), res))
+            note("launch", batch)
+            idle_run = 0
+        if S.last_batch is not None:
+            if not disable:
+                if batch is None:
+                    note("plan")
+                pop_and_process()
+        elif batch is None:
+            if S._prefill_decode_interval_remaining != remaining_before or S.waiting_queue \
+                    or not S.running_batch.is_empty() or S.chunked_req is not None:
+                note("idle")
+                idle_run += 1
+                if idle_run > 10000:
+                    raise RuntimeError("overlap loop stuck")
+        S.last_batch = batch
+    else:
+        raise RuntimeError("overlap loop did not finish")
+
+    short = [s.rid for s in workload if sampled[s.rid] < s.output_len]
+    if short:
+        raise RuntimeError(f"requests did not finish: {short[:5]}")
+    return {"config": dict(cfg.__dict__), "retractions": 0, "idle_passes": 0}

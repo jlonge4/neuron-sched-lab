@@ -23,6 +23,11 @@ run() { # tag name variant flags
   echo "$(date +%T) done $tag events=$(wc -l < $(ls $d/*.jsonl | head -1) 2>/dev/null)" >> $Q
 }
 NO="--disable-overlap-schedule"
+# overlap loop (SGLang's default), logged with launch events by the updated sgtrace plugin
+run burst_0_overlap burst 0 --max-total-tokens 65536
+run long_prompt_0_overlap long_prompt 0 --max-total-tokens 65536
+run long_prompt_1_overlap long_prompt 1 --max-total-tokens 65536 --prefill-decode-interval 1
+run idle_clear_0_overlap idle_clear 0 --max-total-tokens 65536 --prefill-decode-interval 1 --prefill-decode-interval-min-bs 1
 run burst_0 burst 0 --max-total-tokens 65536 $NO
 run arrivals_0 arrivals 0 --max-total-tokens 65536 $NO
 run long_prompt_0 long_prompt 0 --max-total-tokens 65536 $NO
@@ -31,7 +36,5 @@ run interval_0 interval 0 --max-total-tokens 65536 --prefill-decode-interval 2 $
 run interval_1 interval 1 --max-total-tokens 65536 --prefill-decode-interval 1 --prefill-decode-interval-min-bs 3 $NO
 run idle_clear_0 idle_clear 0 --max-total-tokens 65536 --prefill-decode-interval 1 --prefill-decode-interval-min-bs 1 $NO
 run lpm_0 lpm 0 --max-total-tokens 65536 --schedule-policy lpm $NO
-run burst_0_overlap burst 0 --max-total-tokens 65536
-run long_prompt_0_overlap long_prompt 0 --max-total-tokens 65536
 run retraction_0 retraction 0 --max-total-tokens 2560 --schedule-conservativeness 0.1 $NO
 echo "$(date +%T) ALLDONE" >> $Q

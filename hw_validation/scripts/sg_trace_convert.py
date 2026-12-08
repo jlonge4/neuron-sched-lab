@@ -10,7 +10,7 @@ from pathlib import Path
 
 lab, run_dir, out_dir, name = sys.argv[1:5]
 src = (Path(lab) / "simlab/trace_export.py").read_text()
-src = src.replace("from .harness import EngineCfg, run", "EngineCfg = run = None")
+src = src.replace("from .harness import EngineCfg, run, run_overlap", "EngineCfg = run = run_overlap = None")
 mod = types.ModuleType("te"); exec(compile(src, "trace_export.py", "exec"), mod.__dict__)
 
 run_dir = Path(run_dir)
@@ -23,6 +23,9 @@ def proj(st):
     d = {k: ({r: v for r, v in st[k].items() if r in want} if isinstance(st[k], dict) else st[k])
          for k in st}
     d["queue"] = [r for r in st["queue"] if r in want]
+    d["pending"] = [{k: ([r for r in v if r in want] if isinstance(v, list) else v) for k, v in b.items()}
+                    for b in st.get("pending", [])]
+    d.setdefault("mid", False)
     return d
 
 first = next(i for i, l in enumerate(lines) if l["e"] == "arrive" and set(l["st"]["phase"]) & want)
@@ -32,6 +35,7 @@ rec.events = [(l["e"], proj(l["st"])) for l in lines[first:]]
 last = lines[-1]
 order = sorted((r for r in last["ids"] if r in want), key=lambda r: last["ids"][r])
 rec.ids = {r: k + 1 for k, r in enumerate(order)}
+rec.overlap = any(l["e"] == "launch" for l in lines)   # logged by the overlap loop
 full_chunks = {r: last["lc"][r] for r in order}
 cfg = types.SimpleNamespace(**wl["cfg"])
 specs = [types.SimpleNamespace(**s) for s in wl["specs"]]

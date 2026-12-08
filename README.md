@@ -35,6 +35,8 @@ TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh              # everything
 TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh traces sglang  # one lab's traces
 ```
 
-TLC model-checks all four configs with the expected outcomes. The 16 traces (6 vllm, 10
-sglang) are small runs aimed at specific code paths, so TLC replays each in seconds. Each was
+TLC gave the expected outcome for each of the original four model-checking configs, and every
+committed trace replayed. The three overlap-loop configs and the seven overlap traces are newer and
+have not been through TLC yet. There are now 23 traces (6 vllm, 17 sglang), small runs aimed at
+specific code paths, so TLC replays each in seconds. Each was
 also replayed against a Python transcription of the spec's step relation while it was built.

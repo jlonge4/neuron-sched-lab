@@ -104,13 +104,18 @@ What this shows:
 - Chunk counts per request match the sim (the 3,000-token prompt took 6 chunks).
 - The check is not vacuous: the passing burst_0 log fails when `MaxRunning` is set to 3.
 
-The overlap schedule is outside the spec. The overlap loop launches batch N+1 before it processes
-batch N's result, so the scheduler passes through states with a request in the running batch
-whose prefill result has not been processed (14 of 69 logged states in burst_0_overlap). The spec
-makes each prefill and decode one atomic step, which is the `--disable-overlap-schedule` loop, so
-TLC refuses the first such state. The safety invariants still hold on every logged overlap state
-(at most 4 running, at most 1 chunked). The spec's stall-bound results are therefore verified for
-`--disable-overlap-schedule` only. Covering the default loop needs an in-flight batch in the spec.
+The overlap schedule was outside the spec when these runs were logged. The overlap loop launches
+batch N+1 before it processes batch N's result, so the scheduler passes through states with a request
+in the running batch whose prefill result has not been processed (14 of 69 logged states in
+burst_0_overlap). The spec then made each prefill and decode one atomic step, which is the
+`--disable-overlap-schedule` loop, so TLC refused the first such state. The safety invariants held
+on every logged overlap state (at most 4 running, at most 1 chunked).
+
+Since then the spec models the overlap loop (`Overlap = TRUE`: a queue of launched batches whose
+results are pending, with separate launch and process steps), and the `sgtrace` plugin logs a
+`launch` event after each `run_batch` and a `plan` event when a pass launches nothing while a result
+is queued. `runs/burst_0_overlap` predates that, so it has no launch events and still fails. Rerun it
+with the updated plugin (`scripts/sg_trace_queue.sh` now starts with the overlap runs).
 
 Not run: `kv_budget_0` (the Neuron device sampler refuses `min_new_tokens`, which that trace
 needs), and `retraction_0` and a second overlap trace (long_prompt_0), which were queued but did

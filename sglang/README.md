@@ -136,7 +136,8 @@ Both schedulers never batch prefill with decode, and both give prefill strict pr
 
 ## TLA+
 
-`tla/SGLangNeuronSched.tla` models one pass of `get_next_batch_to_run` with the sglang-neuron hooks:
+`tla/SGLangNeuronSched.tla` models one pass of `get_next_batch_to_run` with the sglang-neuron hooks,
+under either loop (`Overlap`):
 - arrivals and admission (FCFS head, or any waiting request under other policies)
 - one request per prefill, with the chunked request keeping the pass
 - the running cap
@@ -145,13 +146,25 @@ Both schedulers never batch prefill with decode, and both give prefill strict pr
 
 Token counts are abstracted: each request's chunk count per prefill life is an input.
 
+**The overlap loop** (`event_loop_overlap`, SGLang's default) launches each batch before it
+processes the previous batch's result. The spec models it with a queue of launched batches whose
+results are pending, and splits each pass into a launch and a process step:
+- A last prefill chunk joins its request to the running batch at launch, so the next pass can decode it before its first token is processed.
+- A decode pass leaves out requests whose queued result finishes them by length (`_reqs_finishing_inflight`).
+
+Under the overlap loop the spec assumes requests finish by length, and it does not model
+retraction. Two invariants are added: at most one result is in flight while planning, and a request
+is decoded only after its last chunk launched.
+
 The model is checked against the code by trace validation. `simlab/trace_export.py` logs every
 event of a real run as the spec's variables, read from the scheduler's own objects, and
 `SGLangNeuronSchedTrace.tla` makes TLC replay the log. TLC fails at the first step the code took
 that the spec does not allow.
 
-`tla/traces.tar.xz` holds 10 traces, each a small run aimed at one code path, so TLC replays each
-in seconds. Together they exercise every action of the spec:
+`tla/traces.tar.xz` holds 17 traces, each a small run aimed at one code path, so TLC replays each
+in seconds. Ten run the normal loop. Seven run the overlap loop through `run_overlap` in
+`simlab/harness.py`, which follows `event_loop_overlap` with SGLang's own `result_queue`. Together
+they exercise every action of the spec:
 
 | Action | Run that exercises it |
 |---|---|
@@ -162,6 +175,7 @@ in seconds. Together they exercise every action of the spec:
 | KV-refused admission | clients asking for 2,048 new tokens on a 4k pool |
 | Retraction | `--schedule-conservativeness 0.1` on a 2.5k pool |
 | Non-FCFS admission | `lpm` with shared prefixes |
+| Overlap: launch, process, deferred and idle passes, finishing in flight | the `*_overlap` traces |
 
 Running the larger scenario runs through the trace check found three gaps in the first version
 of the spec, now in the model:
@@ -174,13 +188,16 @@ of the spec, now in the model:
 | `MC_default.cfg` (interval off) | `BoundedDecodeStall` (2) violated |
 | `MC_interval.cfg` (interval 1) | no error, with a bound of 1 |
 | `MC_minbs.cfg` (interval 1, min-bs 3) | `BoundedDecodeStall` (1) violated |
+| `MC_overlap_default.cfg` (overlap loop, interval off) | `BoundedDecodeStall` (2) violated |
+| `MC_overlap_interval.cfg` (overlap loop, interval 1) | no error, with a bound of 1 |
+| `MC_overlap_minbs.cfg` (overlap loop, interval 1, min-bs 3) | `BoundedDecodeStall` (1) violated |
 | every trace | no error |
 
 Run both from the repo root with `TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh`.
 
 ## Not covered
 
-- The overlap (async) loop, which is the sglang-neuron default. The lab runs the normal loop, so `enable_skip_finishing_decode` and the launch-ahead token relay are not modelled.
+- Step timing under the overlap (async) loop, the sglang-neuron default. The scenarios run the normal loop; the overlap loop is covered only by `run_overlap` and its traces.
 - PD disaggregation, DP attention, HiCache, LoRA, speculative decoding, grammar and multimodal.
 - The program-switch fence between prefill and decode NEFFs.
 

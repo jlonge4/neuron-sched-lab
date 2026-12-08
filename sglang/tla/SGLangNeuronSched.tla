@@ -1,7 +1,9 @@
 ------------------------- MODULE SGLangNeuronSched -------------------------
 (* Abstract model of SGLang's step policy (SGLang 43881a7,
    python/sglang/srt/managers/scheduler.py) with sglang-neuron's PrefillAdder
-   hooks (sglang-neuron 4e24326), normal (non-overlap) loop.
+   hooks (sglang-neuron 4e24326). Overlap selects the loop: FALSE is
+   event_loop_normal (--disable-overlap-schedule), TRUE is event_loop_overlap
+   (L2126, the default; see the overlap section below).
 
    One pass of get_next_batch_to_run (L4166):
    * _should_defer_prefill (L1453): if remaining > 0 and the running batch has
@@ -33,9 +35,27 @@
    is logged as one Retract per request.
 
    Not modelled: token counts (each request's chunk count is the input
-   NChunks), LoRA, HiCache, PD, DP attention, speculative decoding, grammar,
-   the overlap loop. A run that hits any of these does not fit the model,
-   and trace validation reports it.                                        *)
+   NChunks), LoRA, HiCache, PD, DP attention, speculative decoding, grammar.
+   A run that hits any of these does not fit the model, and trace
+   validation reports it.
+
+   Overlap loop (event_loop_overlap). Each pass plans and launches the next
+   batch, then processes the result of the previous one, so one result is
+   in flight while the scheduler plans. Modelled as:
+   * pending: the launched batches whose results are not processed yet
+     (SGLang's result_queue), oldest first; mid: the pass has launched (or
+     found nothing to launch) and must process the previous result next.
+   * Launching a request's last prefill chunk joins it to the running batch
+     at once (_join_launched_reqs), so the next pass can decode it before
+     its first token is processed.
+   * A decode pass leaves out the requests whose queued result commits
+     their last output by length (_reqs_finishing_inflight,
+     enable_skip_finishing_decode). The model assumes every request finishes
+     by length (max_new_tokens = its output length, or ignore_eos).
+   * Processing a result adds the tokens and finishes requests.
+   * Not modelled under overlap: retraction, and the KV-full skip of a
+     decode pass; SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP (off by default)
+     is taken as off.                                                      *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Req,         \* request ids
@@ -46,6 +66,7 @@ CONSTANTS Req,         \* request ids
           MinBs,       \* --prefill-decode-interval-min-bs (default 0)
           Fcfs,        \* TRUE for --schedule-policy fcfs (default)
           KvRefusal,   \* TRUE: the KV budget may refuse a prefill while decodes run
+          Overlap,     \* TRUE: event_loop_overlap (default); FALSE: --disable-overlap-schedule
           StallBound   \* allowed consecutive prefill steps while decodes wait
 
 VARIABLES phase,       \* "absent" | "waiting" | "prefill" | "decode" | "done"
@@ -54,9 +75,11 @@ VARIABLES phase,       \* "absent" | "waiting" | "prefill" | "decode" | "done"
           life,        \* prefill lives per request: 1, plus 1 per retraction
           queue,       \* waiting_queue, in order
           remaining,   \* _prefill_decode_interval_remaining
-          consec       \* ghost: consecutive prefill steps while decodes existed
+          consec,      \* ghost: consecutive prefill steps while decodes existed
+          pending,     \* overlap: launched batches whose results are not processed yet
+          mid          \* overlap: this pass launched; the previous result is processed next
 
-vars == <<phase, chunks, out, life, queue, remaining, consec>>
+vars == <<phase, chunks, out, life, queue, remaining, consec, pending, mid>>
 
 Decodes == {r \in Req : phase[r] = "decode"}
 Chunked == {r \in Req : phase[r] = "prefill"}
@@ -78,6 +101,8 @@ Init == /\ phase     = [r \in Req |-> "absent"]
         /\ queue     = <<>>
         /\ remaining = 0
         /\ consec    = 0
+        /\ pending   = <<>>
+        /\ mid       = FALSE
 
 Arrive(r) ==
     /\ phase[r] = "absent"
@@ -146,12 +171,102 @@ IdleClear ==
 Terminated == /\ \A r \in Req : phase[r] = "done"
               /\ UNCHANGED vars
 
-Next == \/ \E r \in Req : Arrive(r) \/ PrefillStep(r) \/ Retract(r)
-        \/ DecodeStep
-        \/ KvRefusedDecode
-        \/ DeferredPass
-        \/ IdleClear
-        \/ Terminated
+\* event_loop_normal: each pass is one atomic step.
+NormalNext == /\ ~Overlap
+              /\ \/ \E r \in Req : Arrive(r) \/ PrefillStep(r) \/ Retract(r)
+                 \/ DecodeStep
+                 \/ KvRefusedDecode
+                 \/ DeferredPass
+                 \/ IdleClear
+                 \/ Terminated
+              /\ UNCHANGED <<pending, mid>>
+
+---------------------------------------------------------------------------
+(* event_loop_overlap *)
+
+Batch == [kind : {"prefill", "decode"}, reqs : SUBSET Req, last : SUBSET Req]
+
+\* At planning at most one result is queued: the previous pass's batch.
+FinishingInflight(r) == /\ pending # <<>>
+                        /\ r \in pending[Len(pending)].reqs
+                        /\ out[r] + 1 >= OutLen[r]
+DecodeSet == {r \in Decodes : ~FinishingInflight(r)}
+
+\* Queue a launched batch; process the previous result next if there was one.
+Launch(b) == /\ pending' = Append(pending, b)
+             /\ mid'     = (pending # <<>>)
+
+OArrive(r) == /\ ~mid
+              /\ Arrive(r)
+              /\ UNCHANGED <<pending, mid>>
+
+\* Launch one prefill chunk. Its last chunk joins r to the running batch.
+OPrefill(r) ==
+    /\ ~mid /\ ~Defers
+    /\ phase[r] = "prefill" \/ Admissible(r)
+    /\ LET last == chunks[r] + 1 = NChunks[r][life[r]] IN
+       /\ chunks' = [chunks EXCEPT ![r] = @ + 1]
+       /\ phase'  = [phase EXCEPT ![r] = IF last THEN "decode" ELSE "prefill"]
+       /\ Launch([kind |-> "prefill", reqs |-> {r}, last |-> IF last THEN {r} ELSE {}])
+    /\ queue'     = SelectSeq(queue, LAMBDA x : x # r)
+    /\ remaining' = Interval
+    /\ consec'    = IF DecodeSet # {} THEN consec + 1 ELSE 0
+    /\ UNCHANGED <<out, life>>
+
+LaunchDecode == /\ Launch([kind |-> "decode", reqs |-> DecodeSet, last |-> {}])
+                /\ consec' = 0
+                /\ UNCHANGED <<phase, chunks, out, life, queue>>
+
+\* No deferral and no prefill batch (or the KV budget refused it): decode.
+ODecode ==
+    /\ ~mid /\ ~Defers /\ DecodeSet # {}
+    /\ ~CanPrefill \/ KvRefusal
+    /\ remaining' = 0
+    /\ LaunchDecode
+
+\* Deferred pass: count down, then decode if anything is left to decode.
+ODeferred ==
+    /\ ~mid /\ Defers
+    /\ remaining' = remaining - 1
+    /\ IF DecodeSet # {} THEN LaunchDecode
+                         ELSE /\ mid' = (pending # <<>>)
+                              /\ UNCHANGED <<phase, chunks, out, life, queue, pending, consec>>
+
+\* Nothing to launch: every running request is finishing in flight, or there
+\* is no work. remaining is cleared (below MinBs) or already 0.
+OIdle ==
+    /\ ~mid /\ ~Defers /\ ~CanPrefill /\ DecodeSet = {}
+    /\ pending # <<>> \/ remaining > 0
+    /\ remaining' = 0
+    /\ mid'       = (pending # <<>>)
+    /\ UNCHANGED <<phase, chunks, out, life, queue, pending, consec>>
+
+\* Process the previous batch's result: tokens out, finishes.
+Commits(b, q) == \/ b.kind = "prefill" /\ q \in b.last
+                 \/ b.kind = "decode" /\ q \in b.reqs /\ phase[q] # "done"
+OProcess ==
+    /\ mid /\ pending # <<>>
+    /\ LET b == Head(pending) IN
+       /\ out'   = [q \in Req |-> IF Commits(b, q) THEN out[q] + 1 ELSE out[q]]
+       /\ phase' = [q \in Req |-> IF Commits(b, q) /\ out[q] + 1 >= OutLen[q]
+                                  THEN "done" ELSE phase[q]]
+    /\ pending' = Tail(pending)
+    /\ mid'     = FALSE
+    /\ UNCHANGED <<chunks, life, queue, remaining, consec>>
+
+OTerminated == /\ \A r \in Req : phase[r] = "done"
+               /\ pending = <<>> /\ ~mid
+               /\ UNCHANGED vars
+
+OverlapNext == /\ Overlap
+               /\ \/ \E r \in Req : OArrive(r) \/ OPrefill(r)
+                  \/ ODecode
+                  \/ ODeferred
+                  \/ OIdle
+                  \/ OProcess
+                  \/ OTerminated
+
+Next == NormalNext \/ OverlapNext
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
@@ -163,6 +278,8 @@ TypeOK == /\ phase     \in [Req -> {"absent", "waiting", "prefill", "decode", "d
           /\ queue     \in Seq(Req)
           /\ remaining \in 0..Interval
           /\ consec    \in Nat
+          /\ pending   \in Seq(Batch)
+          /\ mid       \in BOOLEAN
           /\ \A r \in Req : /\ life[r] \in 1..Len(NChunks[r])
                             /\ chunks[r] <= NChunks[r][life[r]]
                             /\ out[r] <= OutLen[r]
@@ -177,6 +294,14 @@ WithinCap  == Cardinality(Running) <= MaxRunning
 
 \* Latency: running decodes never wait behind more than StallBound prefills.
 BoundedDecodeStall == consec <= StallBound
+
+\* Overlap: one result in flight while planning, two at most.
+InFlight == /\ Len(pending) <= 2
+            /\ ~mid => Len(pending) <= 1
+
+\* Overlap: a request is decoded only after its last prefill chunk launched.
+DecodeAfterPrefill == \A k \in 1..Len(pending) :
+                        pending[k].kind = "decode" => \A r \in pending[k].reqs : phase[r] \in {"decode", "done"}
 
 \* Liveness: every request finishes.
 AllDone == <>(\A r \in Req : phase[r] = "done")
