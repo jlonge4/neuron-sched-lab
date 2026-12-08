@@ -41,6 +41,7 @@ if [[ $MODE == all || $MODE == mc ]]; then
     for cfg in "$dir"/MC_*.cfg; do
       mod=$(ls "$dir"/MC_*.tla | head -1 | xargs basename | sed 's/\.tla$//')
       expect=$(head -1 "$cfg" | grep -o 'to \(FAIL\|PASS\)' | awk '{print $2}')
+      printf '...   %s %s\r' "$lab" "$(basename "$cfg")"
       out=$(tlc "$dir" "$mod" "$(basename "$cfg")")
       if grep -q "No error has been found" <<<"$out"; then got=PASS
       elif grep -q "Invariant BoundedDecodeStall is violated" <<<"$out"; then got=FAIL
@@ -63,9 +64,12 @@ if [[ $MODE == all || $MODE == traces ]]; then
       name=$(basename "$t" .tla)
       [[ -n $ONLY_NAME && $name != *"$ONLY_NAME"* ]] && continue
       cp "$t" "$dir/traces/$name.cfg" "$work"/
+      printf '...   %s %s\r' "$lab" "$name"
+      start=$SECONDS
       out=$(tlc "$work" "$name" "$name.cfg")
+      took="($((SECONDS - start))s)"
       if grep -q "No error has been found" <<<"$out"; then
-        echo "ok    $lab $name"
+        echo "ok    $lab $name $took"
       else
         fail=1
         line=$(grep -oE "^/\\\\ i = [0-9]+" <<<"$out" | tail -1 | grep -oE "[0-9]+")
