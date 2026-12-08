@@ -7,7 +7,7 @@
 #
 # Model checking runs each MC_*.cfg and compares the result with the outcome its first line
 # expects. Trace validation replays every logged run of the real scheduler (tla/traces.tar.xz,
-# unpacked on first use; regenerate with `python -m simlab.trace_export tla/traces`) and expects
+# unpacked fresh on each run; regenerate with `python -m simlab.trace_export tla/traces`) and expects
 # no error. A trace failure prints the log line the spec refused; look it up in the trace's
 # .events file to see which event it was.
 set -u
@@ -57,7 +57,7 @@ if [[ $MODE == all || $MODE == traces ]]; then
   for lab in vllm sglang; do
     [[ -n $ONLY_LAB && $ONLY_LAB != "$lab" ]] && continue
     dir="$HERE/$lab/tla"
-    [[ -d $dir/traces ]] || tar xJf "$dir/traces.tar.xz" -C "$dir"
+    rm -rf "$dir/traces" && tar xJf "$dir/traces.tar.xz" -C "$dir"   # always the committed set
     work="$TMP/$lab"; mkdir -p "$work"
     cp "$dir"/*.tla "$work"/
     for t in "$dir"/traces/Trace_*.tla; do
