@@ -193,7 +193,11 @@ class StepRecord:
 
 
 def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
-        seed: int = 0, max_steps: int = 200_000, detail_steps: int = 400) -> dict:
+        seed: int = 0, max_steps: int = 200_000, detail_steps: int = 400, observer=None) -> dict:
+    """observer(event, sched, info), if given, is called after each add_request ("arrive", the
+    request id) and after each schedule() + update_from_output() ("prefill" / "decode" / "idle",
+    a dict with the scheduled prefill and decode ids). trace_export.py uses it to log the
+    abstract state."""
     cost = cost or CostModel()
     rng = random.Random(seed)
     sched = build_scheduler(cfg)
@@ -220,6 +224,8 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
     for step in range(max_steps):
         while i < len(pending) and pending[i].arrival_ms <= now:
             sched.add_request(_make_request(pending[i], block_hasher, rng))
+            if observer is not None:
+                observer("arrive", sched, pending[i].rid)
             i += 1
         if not sched.has_requests():
             if i >= len(pending):
@@ -327,6 +333,10 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             for o in eo.outputs:
                 if o.finish_reason is not None:
                     req_stats[o.request_id]["finished"] = now
+        if observer is not None:
+            observer(kind, sched, {"prefill": prefill_ids, "decode": decode_ids,
+                                   "finished": [r for r, st in req_stats.items() if st["finished"] is not None],
+                                   "out": {r: len(st["token_times"]) for r, st in req_stats.items()}})
 
     return {
         "config": {k: (v.__name__ if isinstance(v, type) else v) for k, v in asdict(cfg).items()},

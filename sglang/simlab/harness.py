@@ -313,7 +313,10 @@ def _prompt(spec: ReqSpec, prefixes: dict) -> array:
 
 
 def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
-        detail_steps: int = 400, max_steps: int = 200000) -> dict:
+        detail_steps: int = 400, max_steps: int = 200000, observer=None) -> dict:
+    """observer(event, S, batch), if given, is called after each arrival ("arrive", the new Req),
+    each step ("prefill" / "decode", the batch, after its result is processed) and each idle
+    pass ("idle", None). trace_export.py uses it to log the abstract state."""
     cost = cost or CostModel()
     publish_args(cfg)
     g = _sglang()
@@ -345,6 +348,8 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             r = g.Req(sp.rid, "", _prompt(sp, prefixes), params, eos_token_ids={EOS})
             reqs[sp.rid] = r
             S._add_request_to_queue(r)
+            if observer is not None:
+                observer("arrive", S, r)
             nxt += 1
 
     while len(steps) < max_steps:
@@ -352,6 +357,7 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
         waiting_before = [r.rid for r in S.waiting_queue]
         running_before = [r.rid for r in S.running_reqs]   # requests decoding (prefill done)
         chunked_before = S.chunked_req.rid if S.chunked_req is not None else None
+        remaining_before = S._prefill_decode_interval_remaining
         plan = S.get_next_batch_to_run(S.running_batch, S.last_batch)
         S.running_batch = plan.running_batch
         batch = plan.batch_to_run
@@ -363,11 +369,15 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
                 # nothing decodes. The real loop just goes round again; no device step runs.
                 idle_passes += 1
                 total_idle_passes += 1
+                if observer is not None:
+                    observer("idle", S, None)
                 if idle_passes > 10000:
                     raise RuntimeError(f"scheduler stuck: waiting={len(S.waiting_queue)} "
                                        f"running={S.running_batch.batch_size()} "
                                        f"kv_free={S.token_to_kv_pool_allocator.available_size()}")
                 continue
+            if observer is not None and S._prefill_decode_interval_remaining != remaining_before:
+                observer("idle", S, None)   # an idle pass that changed scheduler state
             if nxt < len(pending):
                 t = max(t, pending[nxt].arrival_ms)
                 continue
@@ -408,6 +418,8 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
         else:
             proc.process_batch_result_prefill(batch, res)
         S.running_reqs.leave_finished()
+        if observer is not None:
+            observer(kind, S, batch)
         for r in batch.reqs:
             for _ in range(len(r.output_ids) - out_before[r.rid]):
                 token_times[r.rid].append(t_end)

@@ -16,7 +16,8 @@ fake and step times come from a cost model.
 | `simlab/metrics.py` | TTFT, ITL, worst token gap, longest decode stall, padding waste, concurrency, KV use. |
 | `simlab/build_site_data.py` | Re-runs everything and writes compact JSON for the explorer page. |
 | `site/` | The explorer page (index.html + data/). |
-| `tla/NeuronSched.tla` | TLA+ model of the shipped step policy, with `NeuronSched.cfg`. |
+| `tla/` | TLA+ model of the shipped step policy, its model-checking config, and trace validation against logged runs. |
+| `simlab/trace_export.py` | Logs runs of the real scheduler as TLA+ traces. |
 | `model_cfg/config.json` | Llama-3-8B-shaped HF config so `ModelConfig` builds offline. |
 
 ## Setup (CPU only)
@@ -66,17 +67,31 @@ dependencies by reading `Requires-Dist` from its wheel METADATA and skipping the
 
 ## TLA+
 
-```bash
-cd tla
-java -cp tla2tools.jar tlc2.TLC -config NeuronSched.cfg NeuronSched   # expect BoundedDecodeStall violated
-```
+`tla/NeuronSched.tla` models the step policy of `NeuronScheduler.schedule()`:
+- FCFS arrivals and admission through `can_schedule()`: the running cap, `_max_kv_concurrent`, and one prefill in running
+- strict prefill priority: decodes are hidden whenever a prefill can run
+- per-request chunk counts
+- KV refusal and preemption (to the front of the waiting queue), behind `KvRefusal`
 
-The model is an abstraction of the policy written by hand from the Python,
-not extracted from it; TLC checks the model, not the code. With 4 requests,
-2 chunks each and `StallBound = 2`, TLC finds a trace where a running decode
-waits behind 3 consecutive prefill steps. Safety (`OnePrefill`, `WithinCaps`)
-and liveness (`AllDone`) hold.
-```
+Token budgets are abstracted: each request's chunk count is an input.
+
+The model is checked against the code by trace validation. `simlab/trace_export.py` logs every
+event of a real run as the spec's variables, read from the scheduler's own queues and requests,
+and `NeuronSchedTrace.tla` makes TLC replay the log. TLC fails at the first step the code took
+that the spec does not allow. There are 22 traces, one per scenario variant (the first 1,500
+events of each), in `tla/traces.tar.xz`.
+
+None of these runs needed a KV refusal or a preemption. The `_max_kv_concurrent` cap keeps
+worst-case demand inside the pool, even with a 300-block pool. So the trace configs set
+`KvRefusal = FALSE`, and those two actions are modelled from the source but not validated by a
+trace.
+
+| Check | Expected |
+|---|---|
+| `MC_NeuronSched.cfg` (4 requests, any arrival order) | `BoundedDecodeStall` violated |
+| every trace | no error |
+
+Run both from the repo root with `TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh`.
 
 ## Not covered
 

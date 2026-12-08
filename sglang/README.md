@@ -33,7 +33,8 @@ What is fake:
 | `simlab/metrics.py` | TTFT, ITL, worst token gap, longest decode stall, prefill padding, decode KV read waste, concurrency, KV use, retractions. |
 | `simlab/build_site_data.py` | Re-runs everything and writes compact JSON for the explorer page. |
 | `site/` | The explorer page (index.html + data/). |
-| `tla/SGLangNeuronSched.tla` | TLA+ model of the step policy, with three configs. |
+| `tla/` | TLA+ model of the step policy, its model-checking configs, and trace validation against logged runs. |
+| `simlab/trace_export.py` | Logs runs of the real scheduler as TLA+ traces. |
 
 ## Setup (CPU only)
 
@@ -121,24 +122,40 @@ Both schedulers never batch prefill with decode, and both give prefill strict pr
 
 ## TLA+
 
-```bash
-cd tla
-java -cp tla2tools.jar tlc2.TLC -config SGLangNeuronSched.cfg          SGLangNeuronSched   # expect BoundedDecodeStall violated
-java -cp tla2tools.jar tlc2.TLC -config SGLangNeuronSched_interval.cfg SGLangNeuronSched   # expect no error
-java -cp tla2tools.jar tlc2.TLC -config SGLangNeuronSched_minbs.cfg    SGLangNeuronSched   # expect BoundedDecodeStall violated
-```
+`tla/SGLangNeuronSched.tla` models one pass of `get_next_batch_to_run` with the sglang-neuron hooks:
+- arrivals and admission (FCFS head, or any waiting request under other policies)
+- one request per prefill, with the chunked request keeping the pass
+- the running cap
+- `--prefill-decode-interval` with its min-bs clearing
+- KV refusal of a prefill, and retraction (to the back of the queue, then a new prefill), behind `KvRefusal`
 
-The model is written by hand from the Python. It covers prefill priority, one request per
-prefill forward, the chunked request keeping the pass, the running cap, and
-`--prefill-decode-interval` with its min-bs escape. TLC checks the model, not the code.
+Token counts are abstracted: each request's chunk count per prefill life is an input.
 
-The three configs cover:
-- the default (option off)
-- interval 1, where the stall bound of 1 is expected to hold
-- interval 1 with `--prefill-decode-interval-min-bs 3`, where small batches get no protection
+The model is checked against the code by trace validation. `simlab/trace_export.py` logs every
+event of a real run as the spec's variables, read from the scheduler's own objects, and
+`SGLangNeuronSchedTrace.tla` makes TLC replay the log. TLC fails at the first step the code took
+that the spec does not allow. There are 34 traces in `tla/traces.tar.xz`: one per scenario
+variant, plus one for `--prefill-decode-interval-min-bs`.
 
-TLC was not run in this session. The expected outcomes were checked only by a throwaway
-breadth-first search over the same transition rules, so run TLC before relying on them.
+The traces cover every action except `IdleClear`:
+- the interval's deferred passes
+- KV-refused passes (the `max_new_tokens` and no-radix-cache runs)
+- one retraction
+- a non-FCFS policy (`lpm`)
+
+The first trace checks found three gaps, now in the model:
+- admission refused by the KV budget while decodes run
+- `lpm` admitting a request other than the queue head
+- a retracted request prefilling a second time
+
+| Check | Expected |
+|---|---|
+| `MC_default.cfg` (interval off) | `BoundedDecodeStall` (2) violated |
+| `MC_interval.cfg` (interval 1) | no error, with a bound of 1 |
+| `MC_minbs.cfg` (interval 1, min-bs 3) | `BoundedDecodeStall` (1) violated |
+| every trace | no error |
+
+Run both from the repo root with `TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh`.
 
 ## Not covered
 

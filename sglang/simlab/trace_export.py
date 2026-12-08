@@ -1,0 +1,233 @@
+"""Log runs of the real scheduler as TLA+ traces for tla/SGLangNeuronSchedTrace.tla.
+
+Each event of a run (an arrival, a prefill or decode step after its result is processed, or an
+idle pass that changed scheduler state) logs the spec's variables, read from the scheduler's own
+objects:
+
+  phase[r]   absent (not yet arrived), waiting (in S.waiting_queue), prefill (S.chunked_req),
+             decode (in S.running_reqs, not finished), done (req.finished())
+  chunks[r]  prefill forwards that carried r in its current prefill life
+  life[r]    1, plus 1 per retraction (a retracted request prefills again)
+  out[r]     len(req.output_ids)
+  queue      S.waiting_queue, in order. Under a policy other than fcfs the scheduler re-sorts the
+             queue each pass, an order the spec does not model, so it is logged in arrival order.
+  remaining  S._prefill_decode_interval_remaining
+
+A pass of update_running_batch that retracts k requests is logged as k events, one per request
+in retraction order; nothing else changes during a retraction, so each is an exact projection.
+
+Requests are numbered 1..N by arrival. NChunks (per life) and OutLen, the spec's per-request
+inputs, come from the full run: the spec abstracts token counts, so it checks the scheduling decisions, not
+the chunk sizing. The exporter cross-checks NChunks against the chunk grid where it can.
+
+    python -m simlab.trace_export ../tla/traces            # every trace below
+    python -m simlab.trace_export ../tla/traces burst      # one scenario's traces
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from .harness import EngineCfg, run
+from .scenarios import scenarios
+
+MAX_EVENTS = 1500
+
+
+class Recorder:
+    def __init__(self, fcfs: bool = True):
+        self.fcfs = fcfs
+        self.ids: dict = {}          # rid -> 1..N, by arrival
+        self.reqs: dict = {}         # rid -> Req
+        self.chunks: dict = {}
+        self.life: dict = {}
+        self.life_chunks: dict = {}  # rid -> [chunks of life 1, life 2, ...]
+        self.wrapped = False
+        self.events: list = []       # (event, state)
+        self.anomalies: list = []
+
+    def state(self, S):
+        waiting = {r.rid for r in S.waiting_queue}
+        running = {r.rid for r in S.running_reqs}
+        chunked = S.chunked_req.rid if S.chunked_req is not None else None
+        phase, out = {}, {}
+        for rid, r in self.reqs.items():
+            if r.finished():
+                p = "done"
+            elif rid == chunked:
+                p = "prefill"
+            elif rid in waiting:
+                p = "waiting"
+            elif rid in running:
+                p = "decode"
+            else:
+                p = "unknown"
+                self.anomalies.append(f"{rid} is in no queue")
+            phase[rid] = p
+            out[rid] = len(r.output_ids)
+        queue = [r.rid for r in S.waiting_queue]
+        if not self.fcfs:
+            queue.sort(key=lambda rid: self.ids[rid])
+        return {"phase": phase, "chunks": dict(self.chunks), "out": out, "life": dict(self.life),
+                "queue": queue,
+                "remaining": int(S._prefill_decode_interval_remaining)}
+
+    def _wrap(self, S):
+        """Log each request update_running_batch retracts, as the scheduler leaves it."""
+        original = S.update_running_batch
+
+        def update_running_batch(batch):
+            before = [r.rid for r in S.waiting_queue]
+            ret = original(batch)
+            after = [r.rid for r in S.waiting_queue]
+            retracted = [rid for rid in after if rid not in before]
+            if retracted:
+                full = self.state(S)
+                for k, rid in enumerate(retracted):
+                    self.life_chunks[rid].append(0)
+                    self.life[rid] += 1
+                    self.chunks[rid] = 0
+                    st = {key: (dict(v) if isinstance(v, dict) else v) for key, v in full.items()}
+                    later = set(retracted[k + 1:])
+                    st["queue"] = [x for x in full["queue"] if x not in later]
+                    for x in later:
+                        st["phase"][x] = "decode"
+                        st["chunks"][x] = self.life_chunks[x][-1]
+                        st["life"][x] = self.life[x]
+                    st["chunks"][rid] = 0
+                    st["life"][rid] = self.life[rid]
+                    full["chunks"][rid] = 0
+                    full["life"][rid] = self.life[rid]
+                    self._log("retract", st)
+            return ret
+
+        S.update_running_batch = update_running_batch
+        self.wrapped = True
+
+    def _log(self, event, st):
+        if len(self.events) < MAX_EVENTS:
+            self.events.append((event, st))
+
+    def __call__(self, event, S, obj):
+        if not self.wrapped:
+            self._wrap(S)
+        if event == "arrive":
+            self.ids[obj.rid] = len(self.ids) + 1
+            self.reqs[obj.rid] = obj
+            self.chunks[obj.rid] = 0
+            self.life[obj.rid] = 1
+            self.life_chunks[obj.rid] = [0]
+        elif event == "prefill":
+            for r in obj.reqs:
+                self.chunks[r.rid] += 1
+                self.life_chunks[r.rid][-1] += 1
+        self._log(event, self.state(S))
+
+
+def _tla_str_tuple(xs):
+    return "<<" + ", ".join(f'"{x}"' for x in xs) + ">>"
+
+
+def _tla_int_tuple(xs):
+    return "<<" + ", ".join(str(int(x)) for x in xs) + ">>"
+
+
+def write_trace(out_dir: Path, name: str, cfg: EngineCfg, workload, rec: Recorder, full_chunks: dict,
+                desc: str) -> dict:
+    # the requests that arrive within the logged prefix, numbered by arrival
+    seen = [rid for rid, _ in sorted(rec.ids.items(), key=lambda kv: kv[1])]
+    logged = set()
+    for _, st in rec.events:
+        logged |= {rid for rid, p in st["phase"].items()}
+    order = [rid for rid in seen if rid in logged]
+    num = {rid: k + 1 for k, rid in enumerate(order)}
+    specs = {s.rid: s for s in workload}
+
+    def entry(st):
+        ph = [st["phase"].get(rid, "absent") for rid in order]
+        ch = [st["chunks"].get(rid, 0) for rid in order]
+        ou = [st["out"].get(rid, 0) for rid in order]
+        lf = [st["life"].get(rid, 1) for rid in order]
+        q = [num[rid] for rid in st["queue"]]
+        return (f'[phase |-> {_tla_str_tuple(ph)}, chunks |-> {_tla_int_tuple(ch)}, '
+                f'out |-> {_tla_int_tuple(ou)}, life |-> {_tla_int_tuple(lf)}, '
+                f'queue |-> {_tla_int_tuple(q)}, remaining |-> {st["remaining"]}]')
+
+    init = {"phase": {}, "chunks": {}, "out": {}, "life": {}, "queue": [], "remaining": 0}
+    lines = [entry(init)] + [entry(st) for _, st in rec.events]
+    kinds = ["init"] + [e for e, _ in rec.events]
+    mod = f"Trace_{name}"
+    body = ",\n    ".join(lines)
+    tla = (f"---- MODULE {mod} ----\n"
+           f"(* {desc}\n   Generated by simlab/trace_export.py: {len(lines)} log entries, "
+           f"{len(order)} requests. Events by line: see {mod}.events. *)\n"
+           f"EXTENDS SGLangNeuronSchedTrace\n\n"
+           f"TrReq == 1..{len(order)}\n"
+           f"TrNChunks == << {', '.join(_tla_int_tuple(full_chunks[rid]) for rid in order)} >>\n"
+           f"TrOutLen == {_tla_int_tuple(specs[rid].output_len for rid in order)}\n\n"
+           f"Log == <<\n    {body}\n>>\n====\n")
+    (out_dir / f"{mod}.tla").write_text(tla)
+    (out_dir / f"{mod}.events").write_text("\n".join(f"{j + 1} {k}" for j, k in enumerate(kinds)) + "\n")
+    cfg_txt = (f"CONSTANTS\n    Req <- TrReq\n    NChunks <- TrNChunks\n    OutLen <- TrOutLen\n"
+               f"    MaxRunning = {cfg.max_running_requests}\n    Interval = {cfg.prefill_decode_interval}\n"
+               f"    MinBs = {cfg.prefill_decode_interval_min_bs}\n"
+               f"    Fcfs = {'TRUE' if cfg.schedule_policy == 'fcfs' else 'FALSE'}\n    KvRefusal = TRUE\n"
+               f"    StallBound = 1000000\n"
+               f"    TrLog <- Log\nINIT TraceInit\nNEXT TraceNext\n"
+               f"INVARIANTS TypeOK QueueOK OneChunked WithinCap\n")
+    (out_dir / f"{mod}.cfg").write_text(cfg_txt)
+    return {"module": mod, "entries": len(lines), "requests": len(order)}
+
+
+def chunk_grid_mismatches(cfg: EngineCfg, workload, full_chunks: dict, rec: Recorder) -> list:
+    """Without the radix cache every prompt runs ceil(len / chunk) prefill forwards (the chunk grid)."""
+    if not cfg.disable_radix_cache:
+        return []
+    bad = []
+    for s in workload:
+        want = [math.ceil(s.prompt_len / cfg.chunked_prefill_size)]
+        if s.rid in full_chunks and full_chunks[s.rid][:1] != want:
+            bad.append(f"{s.rid}: {full_chunks[s.rid]} chunks, grid says {want}")
+    return bad
+
+
+def _extra():
+    """Trace-only runs for code paths the scenario suite does not reach."""
+    from . import workloads as W
+    from .scenarios import BASE
+    yield ("interval_min_bs",
+           "--prefill-decode-interval 1 with --prefill-decode-interval-min-bs 16: below 16 running "
+           "requests the interval is cleared",
+           W.burst(48),
+           [("interval 1, min-bs 16", replace(BASE, prefill_decode_interval=1, prefill_decode_interval_min_bs=16))])
+
+
+def export(out_dir: Path, only: set) -> list:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = []
+    import itertools
+    for name, desc, wl, variants in itertools.chain(scenarios(), _extra()):
+        if only and name not in only:
+            continue
+        for k, v in enumerate(variants):
+            label, cfg = v[0], v[1]
+            vwl = v[2] if len(v) > 2 else wl
+            rec = Recorder(fcfs=cfg.schedule_policy == "fcfs")
+            res = run(cfg, vwl, observer=rec)
+            full_chunks = {rid: list(v) for rid, v in rec.life_chunks.items()}
+            info = write_trace(out_dir, f"{name}_{k}", cfg, vwl, rec, full_chunks, f"{name}: {label}")
+            info.update(label=label, retractions=res["retractions"], idle_passes=res["idle_passes"],
+                        anomalies=rec.anomalies[:5],
+                        grid=chunk_grid_mismatches(replace(cfg), vwl, full_chunks, rec)[:5])
+            report.append(info)
+            print(f"{info['module']}: {info['entries']} entries, {info['requests']} requests, "
+                  f"retractions={info['retractions']} idle={info['idle_passes']} "
+                  f"anomalies={len(rec.anomalies)} grid_mismatch={len(info['grid'])}", flush=True)
+    return report
+
+
+if __name__ == "__main__":
+    export(Path(sys.argv[1] if len(sys.argv) > 1 else "tla/traces"), set(sys.argv[2:]))

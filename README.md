@@ -19,3 +19,18 @@ Both schedulers never put prefill and decode in one step, and both give prefill 
 priority, so a burst or a long prompt freezes running decodes on both. vllm-neuron has no
 option that bounds this. SGLang's upstream `--prefill-decode-interval` does, and
 sglang-neuron accepts it. Each lab's README lists its findings.
+
+## Checking the TLA+ models against the code
+
+Each lab's model is checked two ways. TLC model-checks it on small configurations, and it is
+validated against logged runs of the real scheduler (trace validation). In trace validation, every
+step the code took must be a step the model allows.
+
+```bash
+TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh              # everything
+TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh traces sglang  # one lab's traces
+```
+
+TLC has not yet been run on these models or traces. While building the traces, each one was
+replayed against a Python transcription of the spec's step relation, which accepts all 56. A
+tree-sitter TLA+ grammar parses every module. TLC is still the authority.
