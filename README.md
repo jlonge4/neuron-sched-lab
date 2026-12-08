@@ -15,6 +15,10 @@ Both labs use the same cost model: an 8B dense model (Llama-3-8B shape) on one
 Trn2 chip, so their numbers can be compared. The figures are for comparing
 configurations; they are not predictions of absolute latency.
 
+Each lab's README has charts of its findings and request timelines (`python charts.py`
+redraws them from the run data; it needs only matplotlib). Its `site/` folder holds the
+interactive explorer: `python -m http.server -d vllm/site` and open the printed address.
+
 Both schedulers never put prefill and decode in one step, and both give prefill strict
 priority, so a burst or a long prompt freezes running decodes on both. vllm-neuron has no
 option that bounds this. SGLang's upstream `--prefill-decode-interval` does, and

@@ -42,6 +42,20 @@ needed: the scheduler import path never touches them. Install vLLM's own
 dependencies by reading `Requires-Dist` from its wheel METADATA and skipping the
 `torch*`, `flashinfer`, `nvidia-*` and `opencv` entries.
 
+## Charts
+
+Drawn from `site/data` by `charts.py` at the repo root. All times come from the cost model.
+
+![Findings](charts/findings.png)
+
+![Burst of 48 requests](charts/burst_timeline.png)
+
+Top: the default. Every waiting request is admitted before any running decode gets its second token. Bottom: `max_num_seqs=8` shortens the stall but runs fewer requests at once.
+
+![Long documents among chat traffic](charts/long_prompt_timeline.png)
+
+Each 24k document freezes every running decode for its whole prefill, whether it runs as 12 chunks or 3.
+
 ## Findings (cost model: 8B params, one Trn2 chip; compare variants, not absolutes)
 
 1. **Default prefill buckets collapse to one size.** With segmented prefill on

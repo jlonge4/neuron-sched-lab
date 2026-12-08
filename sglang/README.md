@@ -66,6 +66,20 @@ charged for reading its padded batch times its context bucket, as sglang-neuron'
 `docs/design/runtime.md` says the decode attention reads its graph's whole context. Compare
 variants rather than reading the absolute numbers.
 
+## Charts
+
+Drawn from `site/data` by `charts.py` at the repo root. All times come from the cost model.
+
+![Findings](charts/findings.png)
+
+![Burst of 48 requests](charts/burst_timeline.png)
+
+Top: the default, one prefill forward per request, back to back. Bottom: `--prefill-decode-interval 1` runs a decode round after each prefill, so running requests keep getting tokens.
+
+![Long documents among chat traffic](charts/long_prompt_timeline.png)
+
+With `--prefill-decode-interval 1` (bottom), decode rounds run between the document's chunks, so the stall bands disappear.
+
 ## Findings
 
 1. **Prefill priority plus one request per prefill starves decodes.**
