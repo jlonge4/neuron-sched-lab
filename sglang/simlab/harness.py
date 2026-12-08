@@ -45,6 +45,7 @@ class EngineCfg:
     prefill_decode_interval: int = 0          # --prefill-decode-interval (upstream SGLang)
     prefill_decode_interval_min_bs: int = 0   # --prefill-decode-interval-min-bs
     max_prefill_tokens: int = 16384           # SGLang default
+    schedule_conservativeness: float = 1.0    # --schedule-conservativeness (scales new_token_ratio)
     attn_tp_size: int = 4                     # 8B on one Trn2 chip: TP 4 at LNC 2
     prefill_token_counts: Optional[list] = None   # --cuda-graph-bs-prefill; None: every KV tile below the chunk
     prefill_ladder: bool = True               # False for a model that prefills whole chunks only (GPT-OSS)
@@ -188,6 +189,7 @@ def publish_args(cfg: EngineCfg):
         max_prefill_tokens=cfg.max_prefill_tokens,
         context_length=cfg.context_length,
         schedule_policy=cfg.schedule_policy,
+        schedule_conservativeness=cfg.schedule_conservativeness,
         disable_radix_cache=cfg.disable_radix_cache,
         prefill_decode_interval=cfg.prefill_decode_interval,
         prefill_decode_interval_min_bs=cfg.prefill_decode_interval_min_bs,

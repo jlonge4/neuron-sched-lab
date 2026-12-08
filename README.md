@@ -31,6 +31,6 @@ TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh              # everything
 TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh traces sglang  # one lab's traces
 ```
 
-TLC has not yet been run on these models or traces. While building the traces, each one was
-replayed against a Python transcription of the spec's step relation, which accepts all 56. A
-tree-sitter TLA+ grammar parses every module. TLC is still the authority.
+TLC model-checks all four configs with the expected outcomes. The 16 traces (6 vllm, 10
+sglang) are small runs aimed at specific code paths, so TLC replays each in seconds. Each was
+also replayed against a Python transcription of the spec's step relation while it was built.

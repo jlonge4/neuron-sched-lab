@@ -134,16 +134,23 @@ Token counts are abstracted: each request's chunk count per prefill life is an i
 The model is checked against the code by trace validation. `simlab/trace_export.py` logs every
 event of a real run as the spec's variables, read from the scheduler's own objects, and
 `SGLangNeuronSchedTrace.tla` makes TLC replay the log. TLC fails at the first step the code took
-that the spec does not allow. There are 34 traces in `tla/traces.tar.xz`: one per scenario
-variant, plus one for `--prefill-decode-interval-min-bs`.
+that the spec does not allow.
 
-The traces cover every action except `IdleClear`:
-- the interval's deferred passes
-- KV-refused passes (the `max_new_tokens` and no-radix-cache runs)
-- one retraction
-- a non-FCFS policy (`lpm`)
+`tla/traces.tar.xz` holds 10 traces, each a small run aimed at one code path, so TLC replays each
+in seconds. Together they exercise every action of the spec:
 
-The first trace checks found three gaps, now in the model:
+| Action | Run that exercises it |
+|---|---|
+| Arrival, prefill, decode | burst, staggered arrivals, a long chunked prompt |
+| Deferred pass | the interval |
+| Clearing below min-bs | the interval with min-bs |
+| Idle clear | one-token outputs with min-bs 1 |
+| KV-refused admission | clients asking for 2,048 new tokens on a 4k pool |
+| Retraction | `--schedule-conservativeness 0.1` on a 2.5k pool |
+| Non-FCFS admission | `lpm` with shared prefixes |
+
+Running the larger scenario runs through the trace check found three gaps in the first version
+of the spec, now in the model:
 - admission refused by the KV budget while decodes run
 - `lpm` admitting a request other than the queue head
 - a retracted request prefilling a second time

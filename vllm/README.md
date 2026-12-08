@@ -78,13 +78,19 @@ Token budgets are abstracted: each request's chunk count is an input.
 The model is checked against the code by trace validation. `simlab/trace_export.py` logs every
 event of a real run as the spec's variables, read from the scheduler's own queues and requests,
 and `NeuronSchedTrace.tla` makes TLC replay the log. TLC fails at the first step the code took
-that the spec does not allow. There are 22 traces, one per scenario variant (the first 1,500
-events of each), in `tla/traces.tar.xz`.
+that the spec does not allow.
 
-None of these runs needed a KV refusal or a preemption. The `_max_kv_concurrent` cap keeps
-worst-case demand inside the pool, even with a 300-block pool. So the trace configs set
-`KvRefusal = FALSE`, and those two actions are modelled from the source but not validated by a
-trace.
+`tla/traces.tar.xz` holds 6 traces, each a small run aimed at one code path, so TLC replays each
+in seconds:
+- a burst, staggered arrivals, and a long chunked prompt
+- `_max_kv_concurrent` binding before `max_num_seqs`
+- prefix caching
+- one-token outputs
+
+None of these runs, nor the larger scenario runs, needed a KV refusal or a preemption. The
+`_max_kv_concurrent` cap keeps worst-case demand inside the pool, even with a 300-block pool. So
+the trace configs set `KvRefusal = FALSE`, and those two actions are modelled from the source
+but not validated by a trace.
 
 | Check | Expected |
 |---|---|

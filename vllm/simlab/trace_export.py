@@ -28,9 +28,8 @@ import sys
 from pathlib import Path
 
 from .harness import run
-from .scenarios import scenarios
 
-MAX_EVENTS = 1500
+MAX_EVENTS = 800
 
 
 class Recorder:
@@ -152,10 +151,48 @@ def write_trace(out_dir: Path, name: str, cfg, workload, rec: Recorder, kv_cap: 
     return {"module": mod, "entries": len(lines), "requests": len(order)}
 
 
+def _reqs(n, seed, gap_ms=0.0, prompt=(100, 1500), out=(2, 12), prefix_len=0, n_prefixes=0,
+          tag="t", start_ms=0.0):
+    """A small workload: n requests with explicit lengths, arriving gap_ms apart."""
+    import random
+    from .harness import ReqSpec
+    rng = random.Random(seed)
+    reqs = []
+    for k in range(n):
+        spec = ReqSpec(f"{tag}{k}", start_ms + k * gap_ms, rng.randint(*prompt), rng.randint(*out))
+        if prefix_len:
+            spec.prefix_id, spec.prefix_len = rng.randrange(n_prefixes), prefix_len
+            spec.prompt_len = max(spec.prompt_len, prefix_len + 16)
+        reqs.append(spec)
+    return reqs
+
+
+def trace_suite():
+    """Small runs, each aimed at code paths of the step policy. Traces stay short (a few hundred
+    events, at most 16 requests) so TLC replays each in seconds."""
+    from dataclasses import replace
+    from .harness import EngineCfg
+    base = EngineCfg(max_num_seqs=4, max_num_batched_tokens=512, max_model_len=4096, num_kv_blocks=2048,
+                     neuron_config={"num_batched_tokens_buckets": [128, 256, 512]})
+    yield ("burst", "12 requests at once, 4 running at most, 512-token chunks", _reqs(12, 1), [("default", base)])
+    yield ("arrivals", "16 requests arriving 40 ms apart", _reqs(16, 2, gap_ms=40), [("default", base)])
+    yield ("long_prompt", "a 3,000-token prompt (6 chunks) among short ones",
+           [*_reqs(3, 3, gap_ms=30, prompt=(100, 400), tag="a"),
+            *_reqs(1, 4, prompt=(3000, 3000), tag="L", start_ms=95),
+            *_reqs(4, 5, gap_ms=30, prompt=(100, 400), tag="b", start_ms=100)], [("default", base)])
+    yield ("kv_cap", "a 256-block pool: _max_kv_concurrent = 2 binds before max_num_seqs = 4",
+           _reqs(10, 6, gap_ms=10), [("default", replace(base, num_kv_blocks=256))])
+    yield ("prefix_caching", "3 shared 512-token prefixes with prefix caching on",
+           _reqs(12, 7, gap_ms=20, prompt=(600, 900), prefix_len=512, n_prefixes=3),
+           [("default", replace(base, enable_prefix_caching=True))])
+    yield ("one_token", "one-token outputs: the last prefill chunk finishes the request",
+           _reqs(6, 8, gap_ms=50, out=(1, 1)), [("default", base)])
+
+
 def export(out_dir: Path, only: set) -> list:
     out_dir.mkdir(parents=True, exist_ok=True)
     report = []
-    for name, desc, wl, variants in scenarios():
+    for name, desc, wl, variants in trace_suite():
         if only and name not in only:
             continue
         for k, (label, cfg) in enumerate(variants):

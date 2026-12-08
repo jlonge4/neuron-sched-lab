@@ -32,9 +32,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from .harness import EngineCfg, run
-from .scenarios import scenarios
 
-MAX_EVENTS = 1500
+MAX_EVENTS = 800
 
 
 class Recorder:
@@ -194,22 +193,61 @@ def chunk_grid_mismatches(cfg: EngineCfg, workload, full_chunks: dict, rec: Reco
     return bad
 
 
-def _extra():
-    """Trace-only runs for code paths the scenario suite does not reach."""
-    from . import workloads as W
-    from .scenarios import BASE
-    yield ("interval_min_bs",
-           "--prefill-decode-interval 1 with --prefill-decode-interval-min-bs 16: below 16 running "
-           "requests the interval is cleared",
-           W.burst(48),
-           [("interval 1, min-bs 16", replace(BASE, prefill_decode_interval=1, prefill_decode_interval_min_bs=16))])
+def _reqs(n, seed, gap_ms=0.0, prompt=(100, 1500), out=(2, 12), prefix_len=0, n_prefixes=0,
+          max_new=None, tag="t", start_ms=0.0):
+    """A small workload: n requests with explicit lengths, arriving gap_ms apart."""
+    import random
+    from .harness import ReqSpec
+    rng = random.Random(seed)
+    reqs = []
+    for k in range(n):
+        spec = ReqSpec(f"{tag}{k}", start_ms + k * gap_ms, rng.randint(*prompt), rng.randint(*out))
+        if prefix_len:
+            spec.prefix_id, spec.prefix_len = rng.randrange(n_prefixes), prefix_len
+            spec.prompt_len = max(spec.prompt_len, prefix_len + 16)
+        if max_new:
+            spec.max_new_tokens = max_new
+        reqs.append(spec)
+    return reqs
+
+
+def trace_suite():
+    """Small runs, each aimed at code paths of the step policy. Traces stay short (a few hundred
+    events, at most 16 requests) so TLC replays each in seconds."""
+    base = EngineCfg(chunked_prefill_size=512, max_running_requests=4, context_length=4096,
+                     max_total_tokens=65536)
+    yield ("burst", "12 requests at once, 4 running at most, 512-token chunks",
+           _reqs(12, 1), [("default", base)])
+    yield ("arrivals", "16 requests arriving 40 ms apart",
+           _reqs(16, 2, gap_ms=40), [("default", base)])
+    yield ("long_prompt", "a 3,000-token prompt (6 chunks) among short ones",
+           [*_reqs(3, 3, gap_ms=30, prompt=(100, 400), tag="a"),
+            *_reqs(1, 4, prompt=(3000, 3000), tag="L", start_ms=95),
+            *_reqs(4, 5, gap_ms=30, prompt=(100, 400), tag="b", start_ms=100)],
+           [("default", base), ("--prefill-decode-interval 1", replace(base, prefill_decode_interval=1))])
+    yield ("interval", "the interval, with and without min-bs, on a burst",
+           _reqs(12, 6), [("--prefill-decode-interval 2", replace(base, prefill_decode_interval=2)),
+                          ("interval 1, min-bs 3", replace(base, prefill_decode_interval=1,
+                                                           prefill_decode_interval_min_bs=3))])
+    yield ("idle_clear", "one-token outputs, interval 1, min-bs 1: a pass with nothing to run clears the interval",
+           _reqs(6, 7, gap_ms=200, out=(1, 1)),
+           [("interval 1, min-bs 1", replace(base, prefill_decode_interval=1, prefill_decode_interval_min_bs=1))])
+    yield ("kv_budget", "a 4,096-token pool and clients asking for 2,048 new tokens: the budget refuses admissions",
+           _reqs(10, 8, prompt=(300, 900), out=(4, 16), max_new=2048),
+           [("default", replace(base, max_total_tokens=4096))])
+    yield ("retraction", "--schedule-conservativeness 0.1 on a 2,560-token pool: admission over-commits "
+           "and the pool fills while decoding",
+           _reqs(8, 9, prompt=(300, 600), out=(120, 250)),
+           [("conservativeness 0.1", replace(base, max_total_tokens=2560, schedule_conservativeness=0.1))])
+    yield ("lpm", "4 shared prefixes under --schedule-policy lpm",
+           _reqs(12, 10, gap_ms=20, prompt=(600, 900), prefix_len=512, n_prefixes=3),
+           [("lpm", replace(base, schedule_policy="lpm"))])
 
 
 def export(out_dir: Path, only: set) -> list:
     out_dir.mkdir(parents=True, exist_ok=True)
     report = []
-    import itertools
-    for name, desc, wl, variants in itertools.chain(scenarios(), _extra()):
+    for name, desc, wl, variants in trace_suite():
         if only and name not in only:
             continue
         for k, v in enumerate(variants):
