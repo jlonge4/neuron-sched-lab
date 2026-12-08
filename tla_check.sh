@@ -17,6 +17,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 MODE=${1:-all}
 ONLY_LAB=${2:-}
 ONLY_NAME=${3:-}
+if [[ ! -f $JAR ]]; then
+  echo "TLA2TOOLS=$JAR is not a file. Point it at your tla2tools.jar, e.g. TLA2TOOLS=\$HOME/tla/tla2tools.jar" >&2
+  exit 2
+fi
+if [[ ! -d $HERE/vllm/tla || ! -d $HERE/sglang/tla ]]; then
+  echo "Run this script from a clone of the repo: git clone https://github.com/jlonge4/neuron-sched-lab" >&2
+  exit 2
+fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail=0
