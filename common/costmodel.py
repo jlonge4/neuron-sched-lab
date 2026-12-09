@@ -1,9 +1,16 @@
 """The step-time model both labs share.
 
+The constants are illustrative. They turn the real scheduler's decisions into a timeline a person
+can read. The scheduler outcomes are real: which requests each step runs, in what order, how many
+steps a decode waits, and where admission and the KV pool bind. The times, throughputs and
+latencies computed from these constants are not measurements, and not predictions for any model or
+instance. The constants come from one hardware fit (below) so that the timelines have a realistic
+shape. Step choices depend on them only where a timed arrival falls between two steps.
+
 Fitted to the vllm hardware run in bench/ (Llama-3.1-8B, bf16, TP 4 on one trn2.3xlarge,
 vllm-neuron 0.32.0.1.4.0): 36,580 decode steps and 1,911 prefill steps. bench/scripts/fit_cost.py
 refits it from any run in that format. Step times move with the model, the SDK, the kernels and the
-instance, so use the lab for comparing configurations and stacks, not for predicting latency.
+instance, so the lab compares configurations and stacks; it does not predict latency.
 
 * Decode: a fixed cost (weights and launch) plus a cost per row-token of context the decode graph reads:
   padded batch x context. Fits the hardware decode steps to a median error of 1.8%. The hardware showed

@@ -4,10 +4,10 @@ Drives the real `NeuronScheduler` from vllm-neuron (vLLM 0.32, vllm-neuron
 commit 77f7d03) on a plain CPU box, with synthetic workloads and no model or
 Neuron hardware. Admission, holdback, chunked prefill, bucket padding, KV block
 allocation and prefix caching are the shipped code; only the model runner is
-fake. Step times come from the shared cost model in `../common/costmodel.py`,
-fitted to this scheduler on real hardware (see `../bench/`). Use the times to
-compare configs, not to predict another model's latency. Stall lengths are
-also given in steps, which do not depend on the cost model.
+fake. Step times come from the shared cost model in `../common/costmodel.py`.
+Its constants are illustrative: they turn the scheduler's real decisions into a
+readable timeline, and the ms and tok/s built from them are not measurements or
+predictions. Stall lengths are also given in steps, which come from the scheduler.
 
 ## Layout
 
@@ -17,8 +17,6 @@ also given in steps, which do not depend on the cost model.
 | `simlab/workloads.py` | Burst, Poisson, chat-with-long-documents, shared-prefix workloads. |
 | `simlab/scenarios.py` | Scenario suite: each scenario runs config variants on one workload and prints a summary line. |
 | `simlab/metrics.py` | TTFT, ITL, worst token gap, longest decode stall, padding waste, concurrency, KV use. |
-| `simlab/build_site_data.py` | Re-runs everything and writes compact JSON for the explorer page. |
-| `site/` | The explorer page (index.html + data/). |
 | `tla/` | TLA+ model of the shipped step policy, its model-checking config, and trace validation against logged runs. |
 | `simlab/trace_export.py` | Logs runs of the real scheduler as TLA+ traces. |
 | `../common/models.py` | Fetches the model's `config.json` from Hugging Face by id and checks that vllm-neuron serves its architecture (see Models). |
@@ -47,7 +45,6 @@ pip install prometheus_client ml_dtypes pydantic
 export PYTHONPATH=$PWD/vllm-neuron:$PWD CUDA_VISIBLE_DEVICES=-1
 python -m simlab.scenarios results            # all scenarios
 python -m simlab.scenarios results burst      # one scenario
-python -m simlab.build_site_data site         # regenerate the page data
 ```
 
 The Neuron compiler packages (`neuronx-cc`, `nki`, `libtorch-neuronx-lite`) are not
@@ -57,7 +54,7 @@ dependencies by reading `Requires-Dist` from its wheel METADATA and skipping the
 
 ## Charts
 
-Drawn from `site/data` by `charts.py` at the repo root. Times come from the shared cost model.
+Drawn by `charts.py` at the repo root from `python -m simlab.scenarios results`. Times come from the shared cost model, whose constants are illustrative (see `../common/costmodel.py`).
 
 ![Findings](charts/findings.png)
 
@@ -71,8 +68,8 @@ Each 24k document freezes every running decode for its whole prefill. Bigger chu
 
 ## Findings
 
-Stalls are given in steps first: a step count comes from the scheduler alone.
-Times use the shared cost model (Llama-3.1-8B, TP 4, one trn2 chip).
+Stalls are given in steps first: a step count comes from the scheduler. Times use the shared cost
+model, whose constants are illustrative.
 
 1. **Strict prefill priority starves decodes under bursts.** 48 simultaneous
    requests: running decodes wait **31 prefill steps** (1.9 s) for their next

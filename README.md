@@ -1,9 +1,9 @@
 # neuron-sched-lab
 
 Runs the real vllm-neuron and sglang-neuron schedulers on a CPU box, with a fake model and
-synthetic traffic, to compare how they schedule. The main focus is how prefill priority stalls
-running decodes. Each scheduler has its own TLA+ spec, and TLC checks that the code only ever
-takes steps the spec allows.
+synthetic traffic, to compare how they schedule the same workloads. Each scheduler has a TLA+ spec
+of its step policy. TLC checks that the code only takes steps the spec allows, and `bench/` repeats
+the check on Trainium2.
 
 ## How it works
 
@@ -40,6 +40,16 @@ On vllm-neuron, all 15 lab scenarios were replayed on the real engine (Llama-3.1
 took the same number of prefill steps as the sim in every run, with the same buckets and the
 same admission cap.
 
+## About the numbers
+
+The scheduler outcomes are real: which requests each step runs, in what order, how many steps a
+decode waits, and where admission and the KV pool bind. The model and its step times are fake.
+The cost model (`common/costmodel.py`) uses illustrative constants to put those real steps on a
+time axis, so the charts and summaries read as timelines. The ms, tok/s and latencies are not
+measurements, and not predictions for any model or instance. The constants come from one
+hardware fit (`bench/`) so the timelines have a realistic shape. They change step choices only
+where a timed arrival falls between two steps.
+
 ## Usage
 
 ```bash
@@ -48,7 +58,6 @@ TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.sh traces sglang  # one lab's trace
 
 python -m simlab.scenarios results burst   # from vllm/ or sglang/: run a scenario
 python charts.py                           # redraw charts
-python -m http.server -d vllm/site         # step-through explorer
 ```
 
 Each lab's README covers setup and findings.
@@ -57,7 +66,8 @@ Each lab's README covers setup and findings.
 
 | Path | |
 |---|---|
-| `vllm/`, `sglang/` | Lab per stack: simulator, scenarios, TLA+ spec and traces, explorer |
+| `vllm/`, `sglang/` | Lab per stack: simulator, scenarios, TLA+ spec and traces |
 | `compare/` | Same workloads through both stacks |
 | `bench/` | Trainium2 runs and logs |
-| `common/costmodel.py` | Step-time model (fitted to vllm-neuron on trn2). Times are for comparing configs; step counts don't depend on it |
+| `common/costmodel.py` | Step-time model. Illustrative constants (see "About the numbers") |
+| `common/models.py` | Resolves a Hugging Face model id against the models each stack serves |

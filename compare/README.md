@@ -32,8 +32,9 @@ Full numbers: [results.md](results.md).
 3. **`--prefill-decode-interval 1` bounds the stall at one step on every workload**, at a small
    throughput cost on the burst (628 → 614 tok/s). vllm-neuron has no equivalent option.
 
-Step counts come from the scheduler code alone. Times depend on the cost model, which was fitted
-to vllm-neuron runs of Llama-3.1-8B on one trn2 chip (`../bench/`).
+Step counts come from the scheduler code. Times come from the shared cost model, whose constants
+are illustrative (`../common/costmodel.py`): they show the steps on a time axis, and are not
+measurements or predictions.
 
 ## Run
 

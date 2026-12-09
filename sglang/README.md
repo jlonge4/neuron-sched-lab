@@ -20,7 +20,7 @@ What is fake:
 
 - The model forward: each request samples EOS at its target length, so SGLang's stop-token check finishes it.
 - The scheduler object. It is made with `Scheduler.__new__` and carries only the attributes the step methods read. Features the lab does not exercise are set to their off values: LoRA, HiCache, PD, DP attention, speculative decoding, grammar, mamba and multimodal. A stub raises if a code path touches one.
-- Step times, which come from the shared cost model in `../common/costmodel.py`.
+- Step times, which come from the shared cost model in `../common/costmodel.py`. Its constants are illustrative: the ms and tok/s are not measurements or predictions.
 
 ## Layout
 
@@ -31,8 +31,6 @@ What is fake:
 | `simlab/workloads.py` | Burst, Poisson, chat-with-long-documents and shared-prefix workloads (same generators as the vllm lab). |
 | `simlab/scenarios.py` | Scenario suite: each scenario runs config variants on one workload. |
 | `simlab/metrics.py` | TTFT, ITL, worst token gap, longest decode stall, prefill padding, decode KV read waste, concurrency, KV use, retractions. |
-| `simlab/build_site_data.py` | Re-runs everything and writes compact JSON for the explorer page. |
-| `site/` | The explorer page (index.html + data/). |
 | `tla/` | TLA+ model of the step policy, its model-checking configs, and trace validation against logged runs. |
 | `simlab/trace_export.py` | Logs runs of the real scheduler as TLA+ traces. |
 
@@ -61,7 +59,6 @@ pip install torch==2.13.0
 export PYTHONPATH=$PWD/sglang/python:$PWD/sglang-neuron:$PWD CUDA_VISIBLE_DEVICES=
 python -m simlab.scenarios results               # all scenarios
 python -m simlab.scenarios results burst         # one scenario
-python -m simlab.build_site_data site            # regenerate the page data
 ```
 
 Neither package is pip-installed: both run from their source trees on `PYTHONPATH`. The
@@ -70,18 +67,18 @@ Neuron packages (`torch-neuronx`, `neuronx-cc`, `nki`) are not needed; the hooks
 
 ## Cost model
 
-Both labs use `../common/costmodel.py`, fitted to vllm-neuron runs of Llama-3.1-8B at TP 4 on one
-trn2 chip (`../bench/`). Prefill time follows real tokens, so padding is free. Decode time is a
+Both labs use `../common/costmodel.py`. Its constants are illustrative: they turn the scheduler's
+real decisions into a readable timeline, and come from one fit to vllm-neuron runs of Llama-3.1-8B
+at TP 4 on one trn2 chip (`../bench/`) so the timelines have a realistic shape. Prefill time follows real tokens, so padding is free. Decode time is a
 fixed cost plus a rate times padded batch times context read. Buckets are those of a Qwen3-8B-style
 launch on one chip: TP 4 at LNC 2, page 128, segmented prefill with the KV tile ladder, and the
 decode context ladder. A decode reads its padded batch times its context bucket, as sglang-neuron's
 `docs/design/runtime.md` says the decode attention reads its graph's whole context. sglang-neuron
-step times have not been measured, so the times compare configs; the step counts come from the
-scheduler alone.
+step times have not been measured. The step counts come from the scheduler.
 
 ## Charts
 
-Drawn from `site/data` by `charts.py` at the repo root. Times come from the shared cost model.
+Drawn by `charts.py` at the repo root from `python -m simlab.scenarios results`. Times come from the shared cost model, whose constants are illustrative (see `../common/costmodel.py`).
 
 ![Findings](charts/findings.png)
 

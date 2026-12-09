@@ -1,13 +1,16 @@
-"""Draw the README charts from each lab's run data (site/data/*.json).
+"""Draw the README charts from each lab's scenario results.
 
+    (cd vllm && python -m simlab.scenarios results)     # in each lab's environment
+    (cd sglang && python -m simlab.scenarios results)
     python charts.py          # writes vllm/charts/*.png and sglang/charts/*.png
 
-Needs matplotlib only. The data comes from `python -m simlab.build_site_data site` in each lab.
+Needs matplotlib only.
 """
 
 from __future__ import annotations
 
 import json
+import statistics
 from pathlib import Path
 
 import matplotlib
@@ -31,12 +34,30 @@ plt.rcParams.update({
 })
 
 
+def view(res: dict) -> dict:
+    """The parts of a harness result the charts draw: step start, duration and kind, and per
+    request its arrival, admission, first and last token, and its token gaps over 2.5x its median."""
+    kind = {"prefill": 0, "decode": 1, "idle": 2}
+    steps = res["steps"]
+    cols = {"t": [s["t_start"] for s in steps], "d": [s["t_end"] - s["t_start"] for s in steps],
+            "k": [kind[s["kind"]] for s in steps]}
+    reqs = []
+    for r in res["requests"]:
+        tt = r["token_times"]
+        gaps = [b - a for a, b in zip(tt, tt[1:])]
+        med = statistics.median(gaps) if gaps else 0
+        reqs.append({"id": r["rid"], "arr": r["arrival"], "adm": r["admitted"], "ft": r["first_token"],
+                     "fin": r["finished"],
+                     "stalls": [[a, b] for a, b in zip(tt, tt[1:]) if med and b - a > 2.5 * med]})
+    return {"steps": cols, "reqs": reqs}
+
+
 def load(lab: str):
-    data = ROOT / lab / "site" / "data"
+    data = ROOT / lab / "results"
     index = {e["name"]: e for e in json.loads((data / "index.json").read_text())}
 
     def run(name: str, k: int):
-        return json.loads((data / f"{name}__{k}.json").read_text())
+        return view(json.loads((data / f"{name}__{k}.json").read_text()))
 
     return index, run
 
