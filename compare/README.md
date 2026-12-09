@@ -9,7 +9,8 @@
 | Context | `max_model_len` | `--context-length` (same value) |
 | KV pool | `num_kv_blocks` × 32 | `--max-total-tokens` (same tokens) |
 | Prefix reuse | off | `--disable-radix-cache` |
-| Decode context read | `max_model_len` | whole context (no context ladder, as for Llama) |
+| Model | `Qwen/Qwen3-8B` | `Qwen/Qwen3-8B` |
+| Decode context read | `max_model_len` | whole context (`decode_context_ladder=False`, to match vllm-neuron) |
 
 Both use the shared cost model (`../common/costmodel.py`), so a difference in time comes from a
 difference in the steps each scheduler chose. sglang also runs with `--prefill-decode-interval 1`.

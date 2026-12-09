@@ -33,6 +33,14 @@ os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 # --------------------------------------------------------------------------- config
 
 
+# the step-time model both labs share: <repo>/common/costmodel.py
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "common"))
+from costmodel import CostModel  # noqa: E402
+from models import DEFAULT_MODEL, resolve as resolve_model, sglang_neuron_ladders  # noqa: E402
+
+
 @dataclass
 class EngineCfg:
     chunked_prefill_size: int = 2048          # --chunked-prefill-size (one of 512..8192)
@@ -48,8 +56,19 @@ class EngineCfg:
     schedule_conservativeness: float = 1.0    # --schedule-conservativeness (scales new_token_ratio)
     attn_tp_size: int = 4                     # 8B on one Trn2 chip: TP 4 at LNC 2
     prefill_token_counts: Optional[list] = None   # --cuda-graph-bs-prefill; None: every KV tile below the chunk
-    prefill_ladder: bool = True               # False for a model that prefills whole chunks only (GPT-OSS)
-    decode_context_ladder: bool = True        # Qwen3 / Qwen3-MoE / GLM-4 / DeepSeek-V2 set it
+    prefill_ladder: Optional[bool] = None     # None: the model class's (False for GPT-OSS: whole chunks only)
+    decode_context_ladder: Optional[bool] = None  # None: the model class's (Qwen3 / Qwen3-MoE / GLM-4 / DeepSeek-V2 set it)
+    model: str = DEFAULT_MODEL                # HF id; only its config.json is fetched (common/models.py)
+
+    def model_info(self):
+        return resolve_model("sglang", self.model)
+
+    def ladders(self):
+        """prefill_ladder / decode_context_ladder: the explicit setting, else the model class's in sglang-neuron."""
+        info = self.model_info()
+        cls = sglang_neuron_ladders(_sglang_neuron_repo(), info.architecture)
+        return (cls["prefill_ladder"] if self.prefill_ladder is None else self.prefill_ladder,
+                cls["decode_context_ladder"] if self.decode_context_ladder is None else self.decode_context_ladder)
 
     def buckets(self):
         """sglang-neuron's own BucketConfig.build, with the decode batch sizes the platform defaults to
@@ -61,15 +80,23 @@ class EngineCfg:
             block_size=self.page_size, max_model_len=self.context_length, attn_tp_size=self.attn_tp_size,
             max_running_requests=self.max_running_requests, chunked_prefill_size=self.chunked_prefill_size,
             prefill=True, decode_batch_sizes=batch_ladder(self.max_running_requests),
-            prefill_token_counts=self.prefill_token_counts, prefill_ladder=self.prefill_ladder,
-            decode_context_ladder=self.decode_context_ladder)
+            prefill_token_counts=self.prefill_token_counts, prefill_ladder=self.ladders()[0],
+            decode_context_ladder=self.ladders()[1])
 
 
-# the step-time model both labs share: <repo>/common/costmodel.py
-import sys as _sys
-from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "common"))
-from costmodel import CostModel  # noqa: E402
+
+_warned = set()
+
+
+def _warn_once(msg):
+    if msg not in _warned:
+        _warned.add(msg)
+        print(f"[simlab] warning: {msg}", file=_sys.stderr, flush=True)
+
+
+def _sglang_neuron_repo():
+    import sglang_neuron
+    return _Path(sglang_neuron.__file__).resolve().parents[1]
 
 
 @dataclass
@@ -196,7 +223,11 @@ def build_scheduler(cfg: EngineCfg):
                                           chunked_prefill_size=cfg.chunked_prefill_size))
 
     S = g.sched_mod.Scheduler.__new__(g.sched_mod.Scheduler)
-    model_config = SimpleNamespace(vocab_size=128256, is_encoder_decoder=False, is_multimodal=False,
+    info = cfg.model_info()
+    if info.max_positions and cfg.context_length > info.max_positions:
+        _warn_once(f"{cfg.model}: --context-length {cfg.context_length} is above its max_position_embeddings "
+                   f"{info.max_positions}; a real launch refuses it without SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1")
+    model_config = SimpleNamespace(vocab_size=info.vocab_size, is_encoder_decoder=False, is_multimodal=False,
                                    context_len=cfg.context_length, is_generation=True,
                                    hf_eos_token_id=None, self_opened_think_start_ids=None,
                                    think_end_ids=None)

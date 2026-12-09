@@ -47,8 +47,8 @@ def variants(lab, context, kv_tokens):
                          block_size=32, num_kv_blocks=kv_tokens // 32, enable_prefix_caching=False)
         return [("vllm-neuron", base)]
     from simlab.harness import EngineCfg
-    # No decode context ladder: a Llama decode graph reads the whole context, as vllm-neuron's does,
-    # so both stacks pay the same decode price. Radix cache off, as vllm runs without prefix caching.
+    # No decode context ladder: vllm-neuron's decode reads max_model_len, so both stacks pay the same
+    # decode price. Both labs run the same model (common/models.py DEFAULT_MODEL). Radix cache off, as vllm runs without prefix caching.
     base = EngineCfg(max_running_requests=RUNNING, chunked_prefill_size=CHUNK, context_length=context,
                      max_total_tokens=kv_tokens, disable_radix_cache=True, decode_context_ladder=False)
     return [("sglang-neuron", base),

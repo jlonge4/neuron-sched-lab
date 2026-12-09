@@ -21,7 +21,17 @@ also given in steps, which do not depend on the cost model.
 | `site/` | The explorer page (index.html + data/). |
 | `tla/` | TLA+ model of the shipped step policy, its model-checking config, and trace validation against logged runs. |
 | `simlab/trace_export.py` | Logs runs of the real scheduler as TLA+ traces. |
-| `model_cfg/config.json` | Llama-3-8B-shaped HF config so `ModelConfig` builds offline. |
+| `../common/models.py` | Fetches the model's `config.json` from Hugging Face by id and checks that vllm-neuron serves its architecture (see Models). |
+
+## Models
+
+`EngineCfg.model` (default `Qwen/Qwen3-8B`, or `SIMLAB_MODEL`) is a Hugging Face id. Only its
+`config.json` is fetched, and `ModelConfig` is built from it. The model must be one vllm-neuron
+serves: an architecture in `get_models()` (`vllm_neuron/model/registry.py`) or one of the
+`contrib/models/*` models, read from the clone on `PYTHONPATH`. List them with
+`python ../common/models.py vllm vllm-neuron`. Gated models need `HF_TOKEN`; after the first fetch,
+`HF_HUB_OFFLINE=1` works. The model sets the context limit `ModelConfig` checks `max_model_len`
+against; the scheduler's decisions do not otherwise depend on it.
 
 ## Setup (CPU only)
 

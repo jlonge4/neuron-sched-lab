@@ -36,6 +36,18 @@ What is fake:
 | `tla/` | TLA+ model of the step policy, its model-checking configs, and trace validation against logged runs. |
 | `simlab/trace_export.py` | Logs runs of the real scheduler as TLA+ traces. |
 
+| `../common/models.py` | Fetches the model's `config.json` from Hugging Face by id and checks that sglang-neuron's catalog serves its architecture. |
+
+## Models
+
+`EngineCfg.model` (default `Qwen/Qwen3-8B`, or `SIMLAB_MODEL`) is a Hugging Face id. Only its
+`config.json` is fetched. The model must be in sglang-neuron's catalog
+(`sglang_neuron/models/catalog.py`); list it with `python ../common/models.py sglang sglang-neuron`.
+The model gives the vocab size and context limit, and its sglang-neuron model class gives
+`prefill_ladder` and `decode_context_ladder` (the graph buckets) unless `EngineCfg` sets them. A
+`context_length` above the model's `max_position_embeddings` runs with a warning, since a real
+launch refuses it unless `SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1`.
+
 ## Setup (CPU only)
 
 ```bash

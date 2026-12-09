@@ -41,10 +41,17 @@ import torch
 from vllm_neuron.utils.bucket_utils import get_bucket_for_count
 from vllm_neuron.vllm.core.scheduler import NeuronScheduler
 
-MODEL_DIR = Path(__file__).resolve().parent.parent / "model_cfg"
 
 
 # --------------------------------------------------------------------------- config
+
+
+# the step-time model both labs share: <repo>/common/costmodel.py
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "common"))
+from costmodel import CostModel  # noqa: E402
+from models import DEFAULT_MODEL, resolve as resolve_model  # noqa: E402
 
 
 @dataclass
@@ -57,13 +64,9 @@ class EngineCfg:
     enable_prefix_caching: bool = False
     neuron_config: dict = field(default_factory=dict)  # e.g. num_seqs_buckets
     scheduler_cls: type = NeuronScheduler
+    model: str = DEFAULT_MODEL             # HF id; only its config.json is fetched (common/models.py)
 
 
-# the step-time model both labs share: <repo>/common/costmodel.py
-import sys as _sys
-from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "common"))
-from costmodel import CostModel  # noqa: E402
 
 
 @dataclass
@@ -92,7 +95,7 @@ def _kv_cache_config(cfg: EngineCfg) -> KVCacheConfig:
 
 def build_scheduler(cfg: EngineCfg):
     model_config = ModelConfig(
-        model=str(MODEL_DIR),
+        model=str(resolve_model("vllm", cfg.model).config_dir),
         skip_tokenizer_init=True,
         max_model_len=cfg.max_model_len,
         dtype="bfloat16",
