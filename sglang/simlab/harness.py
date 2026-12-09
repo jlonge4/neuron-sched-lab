@@ -65,31 +65,11 @@ class EngineCfg:
             decode_context_ladder=self.decode_context_ladder)
 
 
-@dataclass
-class CostModel:
-    """Same constants as the vllm lab: Llama-3-8B-class model, bf16, one Trn2 chip.
-    Assumed numbers for comparing configurations, not measurements."""
-
-    params_b: float = 8.0
-    peak_tflops: float = 667.0
-    mfu_prefill: float = 0.45
-    hbm_tbps: float = 2.9
-    kv_bytes_per_token: int = 131072   # 2 * 32 layers * 8 kv heads * 128 * 2 B
-    step_overhead_ms: float = 1.5
-
-    def prefill_ms(self, padded_tokens: int, ctx_before: int) -> float:
-        flops = 2 * self.params_b * 1e9 * padded_tokens
-        attn = 4 * 4096 * 32 * padded_tokens * (ctx_before + padded_tokens / 2)
-        t = (flops + attn) / (self.peak_tflops * 1e12 * self.mfu_prefill)
-        return self.step_overhead_ms + t * 1e3
-
-    def decode_ms(self, padded_batch: int, total_ctx_tokens: int) -> float:
-        weight_bytes = self.params_b * 1e9 * 2
-        kv_bytes = total_ctx_tokens * self.kv_bytes_per_token
-        mem = (weight_bytes + kv_bytes) / (self.hbm_tbps * 1e12)
-        flops = 2 * self.params_b * 1e9 * padded_batch
-        comp = flops / (self.peak_tflops * 1e12 * 0.3)
-        return self.step_overhead_ms + max(mem, comp) * 1e3
+# the step-time model both labs share: <repo>/common/costmodel.py
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "common"))
+from costmodel import CostModel  # noqa: E402
 
 
 @dataclass
@@ -392,7 +372,7 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             r = batch.reqs[0]
             n = r.extend_len
             padded = bc.prefill_bucket(n)
-            dur = cost.prefill_ms(padded, r.prefix_len)
+            dur = cost.prefill_ms(n, r.prefix_len)      # padding is free (common/costmodel.py)
             kind = "prefill"
             actual, pad_tokens = n, padded
             hidden = [x for x in running_before if x != r.rid]
@@ -406,7 +386,7 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             lens = [len(r.origin_input_ids) + len(r.output_ids) for r in rows]
             longest = max(lens)
             ctx = bc.decode_context(longest)
-            dur = cost.decode_ms(pbs, pbs * ctx)   # the decode attention reads its graph's whole context
+            dur = cost.decode_ms(pbs, ctx)   # each padded row reads the graph's context bucket
             kind = "decode"
             actual, pad_tokens = bs, pbs
             hidden = []
@@ -560,11 +540,11 @@ def run_overlap(cfg: EngineCfg, workload: list[ReqSpec], observer=None, max_pass
                 extend_logprob_start_len_per_req=None, can_run_cuda_graph=True)
             if batch.forward_mode.is_extend():
                 r0 = batch.reqs[0]
-                t += cost.prefill_ms(bc.prefill_bucket(r0.extend_len), r0.prefix_len)
+                t += cost.prefill_ms(r0.extend_len, r0.prefix_len)
             else:
                 pbs = bc.seqs_bucket(len(batch.reqs))
                 longest = max(len(r.origin_input_ids) + len(r.output_ids) for r in batch.reqs)
-                t += cost.decode_ms(pbs, pbs * bc.decode_context(longest))
+                t += cost.decode_ms(pbs, bc.decode_context(longest))
             S.result_queue.append((batch.copy(), res))
             note("launch", batch)
             idle_run = 0

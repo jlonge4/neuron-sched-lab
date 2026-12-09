@@ -59,32 +59,11 @@ class EngineCfg:
     scheduler_cls: type = NeuronScheduler
 
 
-@dataclass
-class CostModel:
-    """Step time model (ms). Defaults: Llama-3-8B-class model, bf16, on one
-    Trn2 chip. Assumed numbers for relative comparisons, not measurements."""
-
-    params_b: float = 8.0           # billions of parameters
-    peak_tflops: float = 667.0      # bf16 dense per chip (SemiAnalysis estimate)
-    mfu_prefill: float = 0.45       # achieved fraction for prefill matmuls
-    hbm_tbps: float = 2.9           # HBM bandwidth per chip
-    kv_bytes_per_token: int = 131072  # 2 * 32 layers * 8 kv heads * 128 * 2 B
-    step_overhead_ms: float = 1.5   # launch / host overhead per step
-
-    def prefill_ms(self, padded_tokens: int, ctx_before: int) -> float:
-        flops = 2 * self.params_b * 1e9 * padded_tokens
-        # attention over prior context + causal half of the chunk
-        attn = 4 * 4096 * 32 * padded_tokens * (ctx_before + padded_tokens / 2)
-        t = (flops + attn) / (self.peak_tflops * 1e12 * self.mfu_prefill)
-        return self.step_overhead_ms + t * 1e3
-
-    def decode_ms(self, padded_batch: int, total_ctx_tokens: int) -> float:
-        weight_bytes = self.params_b * 1e9 * 2
-        kv_bytes = total_ctx_tokens * self.kv_bytes_per_token
-        mem = (weight_bytes + kv_bytes) / (self.hbm_tbps * 1e12)
-        flops = 2 * self.params_b * 1e9 * padded_batch
-        comp = flops / (self.peak_tflops * 1e12 * 0.3)
-        return self.step_overhead_ms + max(mem, comp) * 1e3
+# the step-time model both labs share: <repo>/common/costmodel.py
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "common"))
+from costmodel import CostModel  # noqa: E402
 
 
 @dataclass
@@ -265,7 +244,7 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             actual = sum(sched_tokens[r] for r in prefill_ids)
             padded_tok = sum(padded.get(r, sched_tokens[r]) for r in prefill_ids)
             ctx = comp_before.get(rid, 0)
-            dt = cost.prefill_ms(padded_tok, ctx)
+            dt = cost.prefill_ms(actual, ctx)      # padding is free (common/costmodel.py)
             for r in prefill_ids:
                 req_stats[r]["prefill_steps"] += 1
             dbatch = dpad = 0
@@ -275,12 +254,12 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             dbatch = len(decode_ids)
             dpad = get_bucket_for_count(dbatch, sched.num_seqs_buckets)
             padded_tok = dpad
-            ctx_total = sum(sched.requests[r].num_computed_tokens for r in decode_ids)
-            dt = cost.decode_ms(dpad, ctx_total)
+            # vllm-neuron's decode graph reads max_model_len for every padded row (bench)
+            dt = cost.decode_ms(dpad, cfg.max_model_len)
         else:
             kind = "idle"
             actual = padded_tok = dbatch = dpad = 0
-            dt = cost.step_overhead_ms
+            dt = cost.idle_ms
 
         stalled = len(decodes_before - set(decode_ids)) if kind != "decode" else len(
             decodes_before - set(decode_ids))

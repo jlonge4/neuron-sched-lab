@@ -42,13 +42,17 @@ def summarize(res: dict) -> dict:
     dec_time = sum(s["t_end"] - s["t_start"] for s in dec)
 
     # longest run of consecutive non-decode steps while decodes existed
+    # (in steps too: a count that depends on the scheduler only, not on the cost model)
     longest_stall_ms, cur = 0.0, 0.0
+    longest_stall_steps, cur_steps = 0, 0
     for s in steps:
         if s["kind"] == "prefill" and s["running_decode"] > 0:
             cur += s["t_end"] - s["t_start"]
+            cur_steps += 1
             longest_stall_ms = max(longest_stall_ms, cur)
+            longest_stall_steps = max(longest_stall_steps, cur_steps)
         elif s["kind"] == "decode":
-            cur = 0.0
+            cur, cur_steps = 0.0, 0
 
     return {
         "requests_finished": len(reqs),
@@ -75,6 +79,7 @@ def summarize(res: dict) -> dict:
         "avg_running": statistics.mean(s["running"] for s in steps),
         "peak_kv_util": max(s["kv_used_blocks"] / s["kv_total_blocks"] for s in steps),
         "longest_decode_stall_ms": longest_stall_ms,
+        "longest_decode_stall_steps": longest_stall_steps,
         "max_kv_concurrent": res["max_kv_concurrent"],
         "prefill_buckets": res["buckets"]["num_batched_tokens_buckets"],
         "decode_buckets": res["buckets"]["num_seqs_buckets"],

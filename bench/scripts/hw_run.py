@@ -139,7 +139,7 @@ while True:
         actual = sum(toks[r] for r in pre)
         ptok = sum(padded.get(r, toks[r]) for r in pre)
         ctx = comp.get(pre[0], 0)
-        pred = cost.prefill_ms(ptok, ctx)
+        pred = cost.prefill_ms(actual, ctx)
         for r in pre:
             stats[r]["prefill_steps"] += 1
         db = dp = 0
@@ -148,7 +148,7 @@ while True:
         actual = db = len(dec)
         dp = ptok = get_bucket_for_count(db, sched.num_seqs_buckets)
         ctx = sum(comp.get(r, 0) for r in dec)
-        pred = cost.decode_ms(dp, ctx)
+        pred = cost.decode_ms(dp, cfg.max_model_len)
     else:
         kind, actual, ptok, db, dp, ctx, pred = "idle", 0, 0, 0, 0, 0, cost.step_overhead_ms
     for o in outs:

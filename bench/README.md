@@ -1,9 +1,20 @@
-# Hardware validation (2026-12-08)
+# Bench: hardware evidence (2026-12-08)
 
-Each vllm lab scenario variant was replayed on a real trn2.3xlarge with the same workload
-(same generators and seeds) and the same engine config. The results were compared with the
-simulator and its cost model. All 15 variants ran. For sglang, the TLA+ trace suite was logged from a live server on the same
-instance type and replayed with TLC (see the sglang section).
+The labs run real scheduler code on CPU with a fake model. This folder holds the runs on a real
+trn2.3xlarge that check them, with the raw logs, so each claim below can be re-derived.
+
+| Claim | Evidence | Result |
+|---|---|---|
+| The vllm lab's scheduler decisions match the real engine | 15 scenario variants replayed with the same workloads and configs (`vllm/*.json`, every step and request) | Same prefill step count in all 15; decode steps within 1%; buckets, padding share, max running, `max_kv_concurrent` identical. Longest stall in steps matches in 11 of 15 and is within 3 steps in the rest (arrival timing on a wall clock shifts a few steps) |
+| The cost model gives realistic step times for this setup | `scripts/fit_cost.py` fits `common/costmodel.py` to 36,580 decode and 1,911 prefill steps from these runs | Decode median error 1.8%, prefill 16%. `vllm/compare_refit.md`: throughput within 5% and stall within 10% of hardware in the headline variants (in-sample, so a fit check rather than a prediction) |
+| The sglang TLA+ spec allows every step the live server takes | 9 scheduler logs from a live `sglang.launch_server` (`sglang/runs/`), replayed with TLC (`sglang/traces/`) | 8 of 8 normal-loop traces pass. The one overlap-loop log predates the overlap model and fails as described below |
+
+Limits: one model and one chip config (Llama-3.1-8B, TP 4) for timing; no sglang-neuron step
+timings; the overlap-loop spec has not yet been run through TLC or against a new hardware log.
+
+`vllm/compare.md` is the original comparison against the first, unfitted cost model. The table
+under "Results against the README findings" refers to the findings as they stood then; the lab
+READMEs have since been rewritten from the fitted model.
 
 ## Setup
 
@@ -24,13 +35,14 @@ result format, so `simlab.metrics.summarize` runs on it unchanged. `scripts/comp
 ## Files
 
 - `vllm/<scenario>__<variant>.json`: full hardware runs, with every step and request (same format as the sim's)
-- `vllm/compare.md`: sim vs hardware for every metric, and measured vs model ms for each step shape
+- `vllm/compare.md`: sim vs hardware for every metric with the original cost model, and measured vs model ms for each step shape
+- `vllm/compare_refit.md` and `vllm/sim_refit/`: the same with the fitted model (`scripts/fit_cost.py`)
 - `vllm/sim_index.json`: simulator summaries, re-run on the same box
 - `sglang/runs/<trace>/`: one TP rank's scheduler-state log, the workload sent, and the client log; `sglang/traces/`: the TLA+ trace modules made from them
 - `vllm/logs/`: run logs filtered to harness lines and errors. `queue.log` has the timings.
   Engine build (compile) times: 70 s to 1,024 s for a new shape; a cached rebuild takes 70 to 120 s
 
-## Results against the README findings
+## Results against the original README findings
 
 | # | Finding | Hardware | Verdict |
 |---|---|---|---|
@@ -44,7 +56,10 @@ result format, so `simlab.metrics.summarize` runs on it unchanged. `scripts/comp
 Scheduler-level quantities match the sim exactly in every run: buckets, padding share, max
 running, `max_kv_concurrent` and peak KV use (within 4%). Differences are in step times only.
 
-## Cost model vs measured steps (`vllm/compare.md`, last table)
+## Original cost model vs measured steps (`vllm/compare.md`, last table)
+
+These observations led to the refit in `common/costmodel.py`.
+
 
 - **Decode** is 2x to 6x slower than the model (7 to 10 ms). The model's cost grows with the real
   contexts; the measured cost follows the config instead. For example, batch 16 takes 45 ms at
@@ -77,7 +92,7 @@ Every TP rank logged the same sequence of states in every run, so `runs/<trace>/
 is one rank's log. `scripts/sg_trace_check.sh` converts and replays all of them:
 
 ```
-TLA2TOOLS=/path/to/tla2tools.jar hw_validation/scripts/sg_trace_check.sh
+TLA2TOOLS=/path/to/tla2tools.jar bench/scripts/sg_trace_check.sh
 ```
 
 | Trace | Flags | Entries / requests | TLC |

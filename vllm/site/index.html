@@ -44,7 +44,7 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var
   <div class="head">
     <div>
       <h1>Every prefill step on vllm-neuron freezes every running decode</h1>
-      <p class="mute">The real <code>NeuronScheduler</code> from vllm-neuron (vLLM 0.32, commit 77f7d03) runs on CPU with synthetic traffic. Step times come from an assumed cost model for an 8B model on one Trainium2 chip, so compare variants, not absolute numbers.</p>
+      <p class="mute">The real <code>NeuronScheduler</code> from vllm-neuron (vLLM 0.32, commit 77f7d03) runs on CPU with synthetic traffic. Step times come from a cost model fitted to hardware runs of Llama-3.1-8B on one Trainium2 chip; use them to compare variants.</p>
     </div>
     <div>
       <label class="small mute" for="scen">Scenario</label>
@@ -134,34 +134,28 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var
   <h2>What the runs say, and what to set</h2>
   <div class="finds">
     <div class="find">
-      <h3>Default prefill buckets collapse to one size</h3>
-      <p>When <code>max_num_batched_tokens</code> is 512 to 8192 and below <code>max_model_len</code>, the scheduler turns on segmented prefill and uses one prefill bucket equal to <code>max_num_batched_tokens</code>. Every prompt chunk is padded to it. With short chat prompts and 8192, <b data-v="bucket_padding|0|prefill_padding_waste|pct"></b> of prefill compute is padding, and throughput is <b data-v="bucket_padding|0|output_tok_per_s|int"></b> tok/s against <b data-v="bucket_padding|1|output_tok_per_s|int"></b> with explicit buckets. The scheduler design doc still describes power-of-two defaults.</p>
-      <p class="fix">Set <code>num_batched_tokens_buckets</code> explicitly, e.g. <code>[256, 512, 1024, 2048, 4096, 8192]</code>. Each bucket is one more compiled graph.</p>
-      <button type="button" data-go="bucket_padding|0">Show this run</button>
-    </div>
-    <div class="find">
-      <h3>Chunked prefill does not protect decode latency here</h3>
-      <p>Each chunk of a long prompt hides every running decode, so chunk size does not shorten the stall. A 24k-token prompt freezes running decodes for <b data-v="long_prompt_chunking|0|longest_decode_stall_ms|ms"></b> with 2048-token chunks and <b data-v="long_prompt_chunking|1|longest_decode_stall_ms|ms"></b> with 8192-token chunks. Unlike on GPU, prefill chunks are never batched with decodes.</p>
-      <p class="fix">Route long documents to their own replicas. The shipped scheduler has no option to interleave decode steps between chunks.</p>
-      <button type="button" data-go="long_prompt_chunking|0">Show this run</button>
-    </div>
-    <div class="find">
       <h3>Prefill priority starves decodes during bursts</h3>
-      <p>While a prompt can be admitted, every step is a prefill step. When 48 requests arrive together, the first request waits <b data-v="burst|0|longest_decode_stall_ms|ms"></b> for its second token. A smaller <code>max_num_seqs</code> shortens that stall but cuts throughput from <b data-v="burst|0|output_tok_per_s|int"></b> to <b data-v="burst|1|output_tok_per_s|int"></b> tok/s.</p>
+      <p>While a prompt can be admitted, every step is a prefill step. When 48 requests arrive together, running decodes wait <b data-v="burst|0|longest_decode_stall_steps|int"></b> prefill steps (<b data-v="burst|0|longest_decode_stall_ms|ms"></b>) for their next token. A smaller <code>max_num_seqs</code> cuts that to <b data-v="burst|1|longest_decode_stall_steps|int"></b> steps but drops throughput from <b data-v="burst|0|output_tok_per_s|int"></b> to <b data-v="burst|1|output_tok_per_s|int"></b> tok/s.</p>
       <p class="fix">No shipped option bounds consecutive prefill steps. The TLA+ model in <code>tla/</code> shows the unbounded stall on a 4-request burst.</p>
       <button type="button" data-go="burst|0">Show this run</button>
     </div>
     <div class="find">
+      <h3>Chunked prefill does not protect decode latency here</h3>
+      <p>Each chunk of a long prompt hides every running decode. A 24k-token prompt freezes running decodes for <b data-v="long_prompt_chunking|0|longest_decode_stall_steps|int"></b> steps (<b data-v="long_prompt_chunking|0|longest_decode_stall_ms|ms"></b>) with 2048-token chunks and <b data-v="long_prompt_chunking|1|longest_decode_stall_steps|int"></b> steps (<b data-v="long_prompt_chunking|1|longest_decode_stall_ms|ms"></b>) with 8192. Bigger chunks are shorter because each step pays a fixed cost. Prefill chunks are never batched with decodes.</p>
+      <p class="fix">Route long documents to their own replicas. The shipped scheduler has no option to interleave decode steps between chunks.</p>
+      <button type="button" data-go="long_prompt_chunking|0">Show this run</button>
+    </div>
+    <div class="find">
       <h3><code>max_model_len</code> caps concurrency, whatever the real lengths</h3>
-      <p>Admission assumes every request can grow to <code>max_model_len</code>, so concurrency is capped at KV tokens ÷ <code>max_model_len</code>. With the same KV pool and ~1.5k-token requests, raising it from 8k to 32k drops the cap from <b data-v="max_model_len_admission|0|max_kv_concurrent|int"></b> to <b data-v="max_model_len_admission|1|max_kv_concurrent|int"></b>, peak KV use to <b data-v="max_model_len_admission|1|peak_kv_util|pct"></b>, and throughput by <b data-v="max_model_len_admission|1|output_tok_per_s|delta0"></b>.</p>
+      <p>Admission assumes every request can grow to <code>max_model_len</code>, so concurrency is capped at KV tokens ÷ <code>max_model_len</code>. With the same KV pool and ~1.5k-token requests, raising it from 8k to 32k drops the cap from <b data-v="max_model_len_admission|0|max_kv_concurrent|int"></b> to <b data-v="max_model_len_admission|1|max_kv_concurrent|int"></b>, peak KV use to <b data-v="max_model_len_admission|1|peak_kv_util|pct"></b>, and throughput by <b data-v="max_model_len_admission|1|output_tok_per_s|delta0"></b>. Each decode also reads <code>max_model_len</code> of context.</p>
       <p class="fix">Set <code>max_model_len</code> to what traffic needs, or serve long contexts on separate replicas. More KV memory raises the cap too.</p>
       <button type="button" data-go="max_model_len_admission|1">Show this run</button>
     </div>
     <div class="find">
-      <h3>Prefix caching only pays with small buckets</h3>
-      <p>A prefix hit leaves ~300 new tokens, but with the default single bucket that chunk is still padded to 4096: <b data-v="prefix_caching|1|prefill_padding_waste|pct"></b> padding, median TTFT <b data-v="prefix_caching|1|ttft_p50_ms|ms"></b>. With small buckets as well, median TTFT falls to <b data-v="prefix_caching|2|ttft_p50_ms|ms"></b>.</p>
-      <p class="fix">Turn on prefix caching together with explicit small buckets.</p>
-      <button type="button" data-go="prefix_caching|1">Show this run</button>
+      <h3>Default prefill buckets collapse to one size, at no time cost</h3>
+      <p>When <code>max_num_batched_tokens</code> is 512 to 8192 and below <code>max_model_len</code>, the scheduler uses one prefill bucket equal to <code>max_num_batched_tokens</code>, so short prompts are <b data-v="bucket_padding|0|prefill_padding_waste|pct"></b> padding. On hardware, prefill time follows real tokens, so throughput is <b data-v="bucket_padding|0|output_tok_per_s|int"></b> tok/s with or without explicit buckets (<b data-v="bucket_padding|1|output_tok_per_s|int"></b>). Prefix caching lifts throughput from <b data-v="prefix_caching|0|output_tok_per_s|int"></b> to <b data-v="prefix_caching|1|output_tok_per_s|int"></b> tok/s with either bucket set.</p>
+      <p class="fix">Nothing to set. Extra buckets only add compiled graphs.</p>
+      <button type="button" data-go="bucket_padding|0">Show this run</button>
     </div>
   </div>
 </div></section>
@@ -183,7 +177,7 @@ tr[data-go]{cursor:pointer}
 
 <section class="band"><div class="wrap">
   <h2>How this was built</h2>
-  <p>The harness constructs vLLM 0.32's <code>VllmConfig</code> and a KV cache config, instantiates the real <code>NeuronScheduler</code>, and loops <code>add_request</code> → <code>schedule()</code> → fake <code>ModelRunnerOutput</code> → <code>update_from_output()</code>. Admission, holdback, chunking, bucket padding, KV block allocation and prefix caching are all the shipped code. A step's duration comes from a cost model (8B params, bf16, 667 TFLOP/s and 2.9 TB/s per Trn2 chip, 45% prefill MFU, 1.5 ms per-step overhead), not from hardware, so absolute times are estimates. Synchronous scheduling only; the async scheduler, DI connectors, LoRA, structured outputs and multimodal paths are not exercised. Sample workloads are synthetic.</p>
+  <p>The harness constructs vLLM 0.32's <code>VllmConfig</code> and a KV cache config, instantiates the real <code>NeuronScheduler</code>, and loops <code>add_request</code> → <code>schedule()</code> → fake <code>ModelRunnerOutput</code> → <code>update_from_output()</code>. Admission, holdback, chunking, bucket padding, KV block allocation and prefix caching are all the shipped code. A step's duration comes from <code>common/costmodel.py</code>, fitted to hardware runs of this scheduler (Llama-3.1-8B, TP 4, trn2.3xlarge): prefill time follows real tokens, and decode time is a fixed cost plus padded batch × <code>max_model_len</code>. It fits that one setup; other models need a refit. Synchronous scheduling only; the async scheduler, DI connectors, LoRA, structured outputs and multimodal paths are not exercised. Sample workloads are synthetic.</p>
 </div></section>
 
 <script>

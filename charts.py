@@ -155,13 +155,13 @@ def main():
               ROOT / "sglang/charts/long_prompt_timeline.png",
               "sglang-neuron: chat traffic plus a 24k-token document every 12th request")
     bars("sglang", [
-        ("burst", "longest_decode_stall_ms", "ms", "Burst of 48: longest decode stall", None),
+        ("burst", "longest_decode_stall_ms", "ms", "Burst of 48: longest decode stall (ms; steps in the README)", None),
         ("long_prompt_chunking", "longest_decode_stall_ms", "ms", "24k documents: longest decode stall", None),
         ("decode_context", "output_tok_per_s", "int", "Same traffic: output tokens/s by --context-length", None),
-        ("bucket_padding", "output_tok_per_s", "int", "Short chat prompts: output tokens/s by prefill graphs", None),
+        ("bucket_padding", "output_tok_per_s", "int", "Short chat prompts: output tokens/s by prefill graphs (padding is free)", None),
         ("max_new_tokens_reservation", "max_running", "int", "65k pool: peak running requests by client max_new_tokens", None),
         ("prefix_caching", "ttft_p50_ms", "ms", "Shared 3k prefixes: median TTFT", None),
-    ], ROOT / "sglang/charts/findings.png", "sglang-neuron findings (8B on one Trn2 chip, cost model)")
+    ], ROOT / "sglang/charts/findings.png", "sglang-neuron findings (shared cost model, common/costmodel.py)")
 
     timelines("vllm", "burst", [(0, "default"), (1, "max_num_seqs=8")],
               ROOT / "vllm/charts/burst_timeline.png", "vllm-neuron: 48 requests at once")
@@ -169,13 +169,13 @@ def main():
               ROOT / "vllm/charts/long_prompt_timeline.png",
               "vllm-neuron: chat traffic plus a 24k-token document every 12th request")
     bars("vllm", [
-        ("burst", "longest_decode_stall_ms", "ms", "Burst of 48: longest decode stall", None),
+        ("burst", "longest_decode_stall_ms", "ms", "Burst of 48: longest decode stall (ms; steps in the README)", None),
         ("long_prompt_chunking", "longest_decode_stall_ms", "ms", "24k documents: longest decode stall", None),
-        ("bucket_padding", "output_tok_per_s", "int", "Short chat prompts: output tokens/s by prefill buckets", None),
-        ("bucket_padding", "prefill_padding_waste", "pct", "Short chat prompts: share of prefill compute that is padding", None),
+        ("bucket_padding", "output_tok_per_s", "int", "Short chat prompts: output tokens/s by prefill buckets (padding is free)", None),
+        ("bucket_padding", "prefill_padding_waste", "pct", "Short chat prompts: share of prefill tokens that are padding", None),
         ("max_model_len_admission", "output_tok_per_s", "int", "Same KV pool: output tokens/s by max_model_len", None),
         ("prefix_caching", "ttft_p50_ms", "ms", "Shared 3k prefixes: median TTFT", None),
-    ], ROOT / "vllm/charts/findings.png", "vllm-neuron findings (8B on one Trn2 chip, cost model)")
+    ], ROOT / "vllm/charts/findings.png", "vllm-neuron findings (shared cost model, common/costmodel.py)")
 
 
 if __name__ == "__main__":

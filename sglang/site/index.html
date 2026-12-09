@@ -44,7 +44,7 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var
   <div class="head">
     <div>
       <h1>sglang-neuron runs one request per prefill, and every prefill freezes running decodes</h1>
-      <p class="mute">SGLang's own scheduler (commit 43881a7) with sglang-neuron's scheduling hooks (commit 4e24326) runs on CPU with synthetic traffic. Step times come from the same assumed cost model as the vllm lab (an 8B model on one Trainium2 chip), so compare variants rather than reading absolute numbers.</p>
+      <p class="mute">SGLang's own scheduler (commit 43881a7) with sglang-neuron's scheduling hooks (commit 4e24326) runs on CPU with synthetic traffic. Step times come from the shared cost model, fitted to vllm-neuron hardware runs of Llama-3.1-8B on one Trainium2 chip; sglang-neuron's own step times are not measured, so compare variants rather than reading absolute numbers.</p>
     </div>
     <div>
       <label class="small mute" for="scen">Scenario</label>
@@ -135,14 +135,14 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var
   <div class="finds">
     <div class="find">
       <h3>Prefill priority starves decodes, one request at a time</h3>
-      <p>SGLang runs a prefill batch whenever it can build one, and sglang-neuron's <code>PrefillAdder</code> hooks put one request in it. When 48 requests arrive together, that is 48 prefill forwards back to back, and the first request waits <b data-v="burst|0|longest_decode_stall_ms|ms"></b> for its second token.</p>
-      <p class="fix">Set <code>--prefill-decode-interval 1</code>. It is an upstream SGLang option and sglang-neuron does not refuse it. After each prefill it runs one decode round first. The stall drops to <b data-v="burst|1|longest_decode_stall_ms|ms"></b>, throughput goes from <b data-v="burst|0|output_tok_per_s|int"></b> to <b data-v="burst|1|output_tok_per_s|int"></b> tok/s, and median TTFT rises from <b data-v="burst|0|ttft_p50_ms|ms"></b> to <b data-v="burst|1|ttft_p50_ms|ms"></b>.</p>
+      <p>SGLang runs a prefill batch whenever it can build one, and sglang-neuron's <code>PrefillAdder</code> hooks put one request in it. When 48 requests arrive together, running decodes wait <b data-v="burst|0|longest_decode_stall_steps|int"></b> prefill steps (<b data-v="burst|0|longest_decode_stall_ms|ms"></b>) for their next token.</p>
+      <p class="fix">Set <code>--prefill-decode-interval 1</code>. It is an upstream SGLang option and sglang-neuron does not refuse it. After each prefill it runs one decode round first. The stall drops to <b data-v="burst|1|longest_decode_stall_steps|int"></b> step (<b data-v="burst|1|longest_decode_stall_ms|ms"></b>), throughput goes from <b data-v="burst|0|output_tok_per_s|int"></b> to <b data-v="burst|1|output_tok_per_s|int"></b> tok/s, and median TTFT rises from <b data-v="burst|0|ttft_p50_ms|ms"></b> to <b data-v="burst|1|ttft_p50_ms|ms"></b>.</p>
       <button type="button" data-go="burst|0">Show this run</button>
     </div>
     <div class="find">
-      <h3>Chunk size does not shorten the stall; the interval does</h3>
-      <p>A chunked request keeps the prefill pass to itself until its last chunk. A 24k-token document freezes running decodes for <b data-v="long_prompt_chunking|0|longest_decode_stall_ms|ms"></b> with 2048-token chunks and <b data-v="long_prompt_chunking|1|longest_decode_stall_ms|ms"></b> with 8192.</p>
-      <p class="fix">With <code>--prefill-decode-interval 1</code>, a decode round runs between chunks. The stall drops to <b data-v="long_prompt_chunking|2|longest_decode_stall_ms|ms"></b> and ITL p99 from <b data-v="long_prompt_chunking|0|itl_p99_ms|ms"></b> to <b data-v="long_prompt_chunking|2|itl_p99_ms|ms"></b>. The cost is median TTFT: <b data-v="long_prompt_chunking|0|ttft_p50_ms|ms"></b> becomes <b data-v="long_prompt_chunking|2|ttft_p50_ms|ms"></b>, because the document now holds the prefill pass across the decode rounds between its chunks, and chats wait behind it.</p>
+      <h3>Bigger chunks shorten the stall; only the interval bounds it</h3>
+      <p>A chunked request keeps the prefill pass to itself until its last chunk. A 24k-token document freezes running decodes for <b data-v="long_prompt_chunking|0|longest_decode_stall_steps|int"></b> steps (<b data-v="long_prompt_chunking|0|longest_decode_stall_ms|ms"></b>) with 2048-token chunks and <b data-v="long_prompt_chunking|1|longest_decode_stall_steps|int"></b> steps (<b data-v="long_prompt_chunking|1|longest_decode_stall_ms|ms"></b>) with 8192.</p>
+      <p class="fix">With <code>--prefill-decode-interval 1</code>, a decode round runs between chunks. The stall drops to <b data-v="long_prompt_chunking|2|longest_decode_stall_steps|int"></b> step and ITL p99 from <b data-v="long_prompt_chunking|0|itl_p99_ms|ms"></b> to <b data-v="long_prompt_chunking|2|itl_p99_ms|ms"></b>. The cost is median TTFT: <b data-v="long_prompt_chunking|0|ttft_p50_ms|ms"></b> becomes <b data-v="long_prompt_chunking|2|ttft_p50_ms|ms"></b>, because the document holds the prefill pass across the decode rounds between its chunks, and chats wait behind it.</p>
       <button type="button" data-go="long_prompt_chunking|2">Show this run</button>
     </div>
     <div class="find">
@@ -152,20 +152,20 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var
       <button type="button" data-go="decode_context|2">Show this run</button>
     </div>
     <div class="find">
-      <h3>Small prefill tiles come by default, unless the model prefills whole chunks</h3>
-      <p>The plugin compiles every KV segment tile below the chunk, so a ~400-token chat prompt pads to 512: <b data-v="bucket_padding|0|prefill_padding_waste|pct"></b> padding with an 8192 chunk. A model that compiles the chunk alone (GPT-OSS, and Qwen3.5 dense) pads every prompt to the chunk: <b data-v="bucket_padding|1|prefill_padding_waste|pct"></b> padding, <b data-v="bucket_padding|1|output_tok_per_s|int"></b> vs <b data-v="bucket_padding|0|output_tok_per_s|int"></b> tok/s.</p>
-      <p class="fix">For a chunk-only model, keep <code>--chunked-prefill-size</code> small: 2048 gives <b data-v="bucket_padding|2|output_tok_per_s|int"></b> tok/s here.</p>
-      <button type="button" data-go="bucket_padding|1">Show this run</button>
-    </div>
-    <div class="find">
       <h3>Admission reserves what clients ask for, not what they use</h3>
-      <p>The prefill budget holds back part of each running request's remaining <code>max_new_tokens</code> (scaled by <code>new_token_ratio</code>). Same pool and traffic: when clients send 6144 instead of the real ~250, peak running drops from <b data-v="max_new_tokens_reservation|0|max_running|int"></b> to <b data-v="max_new_tokens_reservation|2|max_running|int"></b> and median TTFT rises from <b data-v="max_new_tokens_reservation|0|ttft_p50_ms|ms"></b> to <b data-v="max_new_tokens_reservation|2|ttft_p50_ms|ms"></b>. With exact limits the ratio decays until the pool overfills and a request is retracted. Its worst token gap is <b data-v="max_new_tokens_reservation|0|max_token_gap_max_ms|ms"></b>.</p>
-      <p class="fix">Have clients send realistic <code>max_new_tokens</code>. <code>--schedule-conservativeness</code> scales the reservation; it is not measured here.</p>
+      <p>The prefill budget holds back part of each running request's remaining <code>max_new_tokens</code> (scaled by <code>new_token_ratio</code>). Same pool and traffic: when clients send 6144 instead of the real ~250, peak running drops from <b data-v="max_new_tokens_reservation|0|max_running|int"></b> to <b data-v="max_new_tokens_reservation|2|max_running|int"></b> and median TTFT rises from <b data-v="max_new_tokens_reservation|0|ttft_p50_ms|ms"></b> to <b data-v="max_new_tokens_reservation|2|ttft_p50_ms|ms"></b>.</p>
+      <p class="fix">Have clients send realistic <code>max_new_tokens</code>. <code>--schedule-conservativeness</code> scales the reservation.</p>
       <button type="button" data-go="max_new_tokens_reservation|2">Show this run</button>
     </div>
     <div class="find">
-      <h3>Prefix caching pays because the remainder lands in a small tile</h3>
-      <p>A radix hit starts the chunk at the hit's page, and the ~300 new tokens run in the 512 tile. Median TTFT drops from <b data-v="prefix_caching|0|ttft_p50_ms|ms"></b> without the radix cache to <b data-v="prefix_caching|1|ttft_p50_ms|ms"></b>. On a chunk-only model the remainder pads back to the chunk, and median TTFT is <b data-v="prefix_caching|3|ttft_p50_ms|ms"></b>.</p>
+      <h3>Prefill tile padding costs no time</h3>
+      <p>The plugin compiles every KV segment tile below the chunk, so a short prompt pads to 512: <b data-v="bucket_padding|0|prefill_padding_waste|pct"></b> padding with an 8192 chunk. A chunk-only model (GPT-OSS, Qwen3.5 dense) pads to the chunk: <b data-v="bucket_padding|1|prefill_padding_waste|pct"></b>. Prefill time follows real tokens, so both give <b data-v="bucket_padding|0|output_tok_per_s|int"></b> tok/s.</p>
+      <p class="fix">Nothing to set.</p>
+      <button type="button" data-go="bucket_padding|1">Show this run</button>
+    </div>
+    <div class="find">
+      <h3>Prefix caching pays</h3>
+      <p>A radix hit starts the chunk at the hit's page. Median TTFT drops from <b data-v="prefix_caching|0|ttft_p50_ms|ms"></b> without the radix cache to <b data-v="prefix_caching|1|ttft_p50_ms|ms"></b>, and to <b data-v="prefix_caching|3|ttft_p50_ms|ms"></b> on a chunk-only model.</p>
       <p class="fix">Keep the radix cache on. <code>lpm</code> matched <code>fcfs</code> here, with 4 prefixes that stay cached.</p>
       <button type="button" data-go="prefix_caching|1">Show this run</button>
     </div>
@@ -189,7 +189,7 @@ tr[data-go]{cursor:pointer}
 
 <section class="band"><div class="wrap">
   <h2>How this was built</h2>
-  <p>The harness publishes SGLang <code>ServerArgs</code>, installs sglang-neuron's own <code>PrefillAdder</code> hooks through SGLang's <code>HookRegistry</code> (after checking the plugin's md5 pins), builds a real <code>ReqToTokenPool</code>, paged KV allocator and <code>RadixCache</code>, and calls the real <code>Scheduler.get_next_batch_to_run</code> on a scheduler object that carries only the attributes those methods read. Results go through SGLang's <code>SchedulerBatchResultProcessor</code>, so finishing, KV release and radix insertion are SGLang's own. The model forward is faked: each request samples EOS at its target length. Buckets come from sglang-neuron's <code>BucketConfig.build</code>. A step's duration comes from the vllm lab's cost model (8B params, bf16, 667 TFLOP/s and 2.9 TB/s per Trn2 chip, 45% prefill MFU, 1.5 ms per step); a decode step is charged for reading its padded batch times its context bucket. Absolute times are estimates. The overlap (async) loop, PD disaggregation, DP attention, HiCache, LoRA, speculative decoding and grammar are not exercised.</p>
+  <p>The harness publishes SGLang <code>ServerArgs</code>, installs sglang-neuron's own <code>PrefillAdder</code> hooks through SGLang's <code>HookRegistry</code> (after checking the plugin's md5 pins), builds a real <code>ReqToTokenPool</code>, paged KV allocator and <code>RadixCache</code>, and calls the real <code>Scheduler.get_next_batch_to_run</code> on a scheduler object that carries only the attributes those methods read. Results go through SGLang's <code>SchedulerBatchResultProcessor</code>, so finishing, KV release and radix insertion are SGLang's own. The model forward is faked: each request samples EOS at its target length. Buckets come from sglang-neuron's <code>BucketConfig.build</code>. A step's duration comes from <code>common/costmodel.py</code>, fitted to vllm-neuron hardware runs (Llama-3.1-8B, TP 4, trn2.3xlarge); a decode step is charged for reading its padded batch times its context bucket. sglang-neuron step times are not measured, so absolute times are estimates. The overlap (async) loop, PD disaggregation, DP attention, HiCache, LoRA, speculative decoding and grammar are not exercised.</p>
 </div></section>
 
 <script>

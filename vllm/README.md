@@ -4,13 +4,16 @@ Drives the real `NeuronScheduler` from vllm-neuron (vLLM 0.32, vllm-neuron
 commit 77f7d03) on a plain CPU box, with synthetic workloads and no model or
 Neuron hardware. Admission, holdback, chunked prefill, bucket padding, KV block
 allocation and prefix caching are the shipped code; only the model runner is
-fake and step times come from a cost model.
+fake. Step times come from the shared cost model in `../common/costmodel.py`,
+fitted to this scheduler on real hardware (see `../bench/`). Use the times to
+compare configs, not to predict another model's latency. Stall lengths are
+also given in steps, which do not depend on the cost model.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `simlab/harness.py` | Builds `VllmConfig` + `KVCacheConfig`, instantiates the scheduler, loops `add_request` → `schedule()` → fake `ModelRunnerOutput` → `update_from_output()`. `CostModel` turns steps into ms. |
+| `simlab/harness.py` | Builds `VllmConfig` + `KVCacheConfig`, instantiates the scheduler, loops `add_request` → `schedule()` → fake `ModelRunnerOutput` → `update_from_output()`. Step times come from `common/costmodel.py`. |
 | `simlab/workloads.py` | Burst, Poisson, chat-with-long-documents, shared-prefix workloads. |
 | `simlab/scenarios.py` | Scenario suite: each scenario runs config variants on one workload and prints a summary line. |
 | `simlab/metrics.py` | TTFT, ITL, worst token gap, longest decode stall, padding waste, concurrency, KV use. |
@@ -44,7 +47,7 @@ dependencies by reading `Requires-Dist` from its wheel METADATA and skipping the
 
 ## Charts
 
-Drawn from `site/data` by `charts.py` at the repo root. All times come from the cost model.
+Drawn from `site/data` by `charts.py` at the repo root. Times come from the shared cost model.
 
 ![Findings](charts/findings.png)
 
@@ -54,30 +57,37 @@ Top: the default. Every waiting request is admitted before any running decode ge
 
 ![Long documents among chat traffic](charts/long_prompt_timeline.png)
 
-Each 24k document freezes every running decode for its whole prefill, whether it runs as 12 chunks or 3.
+Each 24k document freezes every running decode for its whole prefill. Bigger chunks shorten the freeze (16 steps → 7) but do not remove it.
 
-## Findings (cost model: 8B params, one Trn2 chip; compare variants, not absolutes)
+## Findings
 
-1. **Default prefill buckets collapse to one size.** With segmented prefill on
-   (`max_num_batched_tokens` in {512…8192} and `< max_model_len`), the default
-   `num_batched_tokens_buckets` is `[max_num_batched_tokens]`
-   (`bucket_utils.get_default_kv_segment_size_buckets` → `resolve_num_batched_tokens_buckets`).
-   Short prompts are computed at full chunk size: 95% padding and 340 vs 1,097
-   tok/s against explicit buckets in `bucket_padding`. The design doc
-   (`docs/design/vllm/neuron-scheduler.md`) still describes power-of-two defaults.
-   **Set `num_batched_tokens_buckets` explicitly.**
+Stalls are given in steps first: a step count comes from the scheduler alone.
+Times use the shared cost model (Llama-3.1-8B, TP 4, one trn2 chip).
+
+1. **Strict prefill priority starves decodes under bursts.** 48 simultaneous
+   requests: running decodes wait **31 prefill steps** (1.9 s) for their next
+   token. `max_num_seqs=8` cuts that to 7 steps (0.5 s) but drops throughput
+   from 628 to 375 tok/s. No shipped knob bounds consecutive prefill steps.
 2. **Chunked prefill does not protect decode latency.** `has_prefill_in_running`
-   hides every decode for every chunk, so a 24k prompt stalls decodes ~2.0 s at
-   either 2048- or 8192-token chunks.
-3. **Strict prefill priority starves decodes under bursts.** 48 simultaneous
-   requests: the first request waits 3.5 s for its second token. No shipped knob
-   bounds consecutive prefill steps.
-4. **`max_model_len` caps concurrency at KV tokens / `max_model_len`**
+   hides every decode for every chunk. A 24k prompt stalls decodes for 16 steps
+   (2.3 s) at 2048-token chunks and 7 steps (1.8 s) at 8192. Bigger chunks
+   shorten the stall because each step pays a fixed cost; the hardware runs
+   show the same.
+3. **`max_model_len` caps concurrency at KV tokens / `max_model_len`**
    (`_max_kv_concurrent`), regardless of actual lengths. Same pool, 8k → 32k:
-   cap 16 → 4, peak KV use 7%, throughput −54%.
-5. **Prefix caching needs small buckets.** A hit leaves ~300 tokens that the
-   default single bucket pads to 4096 (78% padding); with buckets 256..4096,
-   median TTFT goes from 6.1 s to 0.42 s.
+   cap 16 → 4, peak KV use 7%, throughput 573 → 181 tok/s. Decode also reads
+   `max_model_len` of context every step, so a larger value costs twice.
+4. **Default prefill buckets collapse to one size** (mechanism only). With
+   segmented prefill on, the default `num_batched_tokens_buckets` is
+   `[max_num_batched_tokens]` (`bucket_utils.get_default_kv_segment_size_buckets`
+   → `resolve_num_batched_tokens_buckets`), so short prompts are padded to the
+   full chunk (95% padding in `bucket_padding`). On hardware, prefill time
+   follows real tokens, not padded ones, so this costs nothing: throughput is
+   302 tok/s with or without explicit buckets. The collapse is deliberate: the
+   `get_default_kv_segment_size_buckets` docstring says more default buckets
+   multiply the compile matrix. The same holds for prefix-cache
+   hits padded to 4096: caching lifts throughput 339 → 429 tok/s with either
+   bucket set.
 
 ## TLA+
 
@@ -117,5 +127,5 @@ Run both from the repo root with `TLA2TOOLS=/path/to/tla2tools.jar ./tla_check.s
 
 Async scheduling (`NeuronAsyncScheduler`), disaggregated inference connectors,
 LoRA slots, structured-output grammar waiters, multimodal encoder budgets,
-speculative decoding and jump-forward are not exercised. Step times are modeled,
-not measured.
+speculative decoding and jump-forward are not exercised. Step times are modeled;
+`../bench/` holds the hardware runs the model was fitted to.
