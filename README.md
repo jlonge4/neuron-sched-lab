@@ -24,8 +24,8 @@ takes steps the spec allows.
 
 By default (top), the scheduler runs one prefill after another while every running decode waits
 (yellow). The spec predicts this: TLC finds a `BoundedDecodeStall` violation. With
-`--prefill-decode-interval 1` (bottom), a decode round runs after each prefill, and TLC proves
-the stall never exceeds one prefill step.
+`--prefill-decode-interval 1` (bottom), a decode round runs after each prefill, and TLC finds
+no stall longer than one prefill step in any state of the checked configs.
 
 ## Proof on hardware (`bench/`)
 
