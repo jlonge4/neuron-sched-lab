@@ -18,8 +18,27 @@ takes steps the spec allows.
    - **Trace validation** replays logged runs against the spec, and fails at the first step the
      code took that the spec does not allow.
 
-`bench/` holds the same checks on a trn2: hardware logs replay through the specs, and the hardware
-made the same scheduling decisions as the sim.
+## Example: a burst
+
+![48 requests at once on sglang-neuron](sglang/charts/burst_timeline.png)
+
+By default (top), the scheduler runs one prefill after another while every running decode waits
+(yellow). The spec predicts this: TLC finds a `BoundedDecodeStall` violation. With
+`--prefill-decode-interval 1` (bottom), a decode round runs after each prefill, and TLC proves
+the stall never exceeds one prefill step.
+
+## Proof on hardware (`bench/`)
+
+The same workloads ran on a live sglang-neuron server on a trn2.3xlarge (Qwen3-8B, TP 4), with
+the scheduler's state logged at every step. TLC replayed all 8 logs against the spec, and every
+step the server took was one the spec allows. The logs show the same pattern as the chart:
+at interval 0 a long prompt's chunks run back to back while decodes wait (`PPPPDDD`), and at
+interval 1 they alternate (`PDPDPD`). The check is not vacuous: the same log fails once the
+spec's running limit is set below the server's.
+
+On vllm-neuron, all 15 lab scenarios were replayed on the real engine (Llama-3.1-8B, TP 4). It
+took the same number of prefill steps as the sim in every run, with the same buckets and the
+same admission cap.
 
 ## Usage
 
