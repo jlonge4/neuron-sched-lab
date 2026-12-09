@@ -12,7 +12,6 @@ from .harness import EngineCfg, run
 from .metrics import summarize
 from . import workloads as W
 
-P2 = lambda lo, hi: [1 << k for k in range(lo.bit_length() - 1, hi.bit_length())]  # noqa: E731
 
 
 def scenarios():

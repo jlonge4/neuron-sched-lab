@@ -19,11 +19,10 @@ multimodal) are set to their off values.
 
 from __future__ import annotations
 
-import math
 import zlib
 import os
 from array import array
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Optional
 
@@ -367,7 +366,6 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
 
     while len(steps) < max_steps:
         admit_arrivals(t)
-        waiting_before = [r.rid for r in S.waiting_queue]
         running_before = [r.rid for r in S.running_reqs]   # requests decoding (prefill done)
         chunked_before = S.chunked_req.rid if S.chunked_req is not None else None
         remaining_before = S._prefill_decode_interval_remaining

@@ -217,7 +217,7 @@ def write_trace(out_dir: Path, name: str, cfg: EngineCfg, workload, rec: Recorde
     return {"module": mod, "entries": len(lines), "requests": len(order)}
 
 
-def chunk_grid_mismatches(cfg: EngineCfg, workload, full_chunks: dict, rec: Recorder) -> list:
+def chunk_grid_mismatches(cfg: EngineCfg, workload, full_chunks: dict) -> list:
     """Without the radix cache every prompt runs ceil(len / chunk) prefill forwards (the chunk grid)."""
     if not cfg.disable_radix_cache:
         return []
@@ -312,7 +312,7 @@ def export(out_dir: Path, only: set) -> list:
             info = write_trace(out_dir, f"{name}_{k}", cfg, vwl, rec, full_chunks, f"{name}: {label}")
             info.update(label=label, retractions=res["retractions"], idle_passes=res["idle_passes"],
                         anomalies=rec.anomalies[:5],
-                        grid=chunk_grid_mismatches(replace(cfg), vwl, full_chunks, rec)[:5])
+                        grid=chunk_grid_mismatches(replace(cfg), vwl, full_chunks)[:5])
             report.append(info)
             print(f"{info['module']}: {info['entries']} entries, {info['requests']} requests, "
                   f"retractions={info['retractions']} idle={info['idle_passes']} "

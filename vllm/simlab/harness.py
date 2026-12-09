@@ -18,7 +18,6 @@ os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
 import logging
 import random
 from dataclasses import dataclass, field, asdict
-from pathlib import Path
 
 logging.disable(logging.WARNING)
 
@@ -29,7 +28,6 @@ from vllm.v1.kv_cache_interface import (
     FullAttentionSpec,
     KVCacheConfig,
     KVCacheGroupSpec,
-    KVCacheTensor,
 )
 from vllm.v1.outputs import ModelRunnerOutput
 from vllm.v1.request import Request
@@ -121,14 +119,13 @@ def build_scheduler(cfg: EngineCfg):
     )
     kv_config = _kv_cache_config(cfg)
     vllm_config.cache_config.num_gpu_blocks = cfg.num_kv_blocks
-    sched = cfg.scheduler_cls(
+    return cfg.scheduler_cls(
         vllm_config=vllm_config,
         kv_cache_config=kv_config,
         structured_output_manager=StructuredOutputManager(vllm_config),
         block_size=cfg.block_size,
         log_stats=True,
     )
-    return sched
 
 
 def _make_request(spec: ReqSpec, block_hasher, rng: random.Random) -> Request:
@@ -189,7 +186,6 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
     )
 
     pending = sorted(workload, key=lambda r: r.arrival_ms)
-    specs = {r.rid: r for r in workload}
     req_stats = {
         r.rid: {"rid": r.rid, "arrival": r.arrival_ms, "prompt": r.prompt_len,
                 "output": r.output_len, "admitted": None, "first_token": None,
@@ -215,7 +211,6 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             now = pending[i].arrival_ms
             continue
 
-        running_before = {r.request_id for r in sched.running}
         decodes_before = {
             r.request_id for r in sched.running if not sched._is_prefill_request(r)
         }
