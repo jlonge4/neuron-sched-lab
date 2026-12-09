@@ -2,8 +2,8 @@
 
 The simulator re-run with `common/costmodel.py`, which is fitted to these same hardware runs
 (`bench/scripts/fit_cost.py`), so the step times here are in-sample. Scheduler-level columns
-(padding, max running, peak KV) do not depend on the cost model. `compare.md` is the same table
-against the original, unfitted cost model.
+(padding, max running, peak KV) depend on the cost model only through where timed arrivals fall
+between steps.
 
 | scenario / variant | metric | sim | hw | hw/sim |
 |---|---|---|---|---|

@@ -5,16 +5,13 @@ trn2.3xlarge that check them, with the raw logs, so each claim below can be re-d
 
 | Claim | Evidence | Result |
 |---|---|---|
-| The vllm lab's scheduler decisions match the real engine | 15 scenario variants replayed with the same workloads and configs (`vllm/*.json`, every step and request) | Same prefill step count in all 15; decode steps within 1%; buckets, padding share, max running, `max_kv_concurrent` identical. Longest stall in steps matches in 11 of 15 and is within 3 steps in the rest (arrival timing on a wall clock shifts a few steps) |
+| The vllm lab's scheduler decisions match the real engine | 15 scenario variants replayed with the same workloads and configs (`vllm/*.json`, every step and request) | Same prefill step count in all 15; decode steps within 1% of the refit sim (`vllm/sim_refit/`); buckets, padding share, max running, `max_kv_concurrent` identical. Longest stall in steps matches in 11 of 15 and is within 3 steps in the rest (arrival timing on a wall clock shifts a few steps) |
 | The cost model gives realistic step times for this setup | `scripts/fit_cost.py` fits `common/costmodel.py` to 36,580 decode and 1,911 prefill steps from these runs | Decode median error 1.8%, prefill 16%. `vllm/compare_refit.md`: throughput within 5% and stall within 10% of hardware in the headline variants (in-sample, so a fit check rather than a prediction) |
-| The sglang TLA+ spec allows every step the live server takes | 9 scheduler logs from a live `sglang.launch_server` (`sglang/runs/`), replayed with TLC (`sglang/traces/`) | 8 of 8 normal-loop traces pass. The one overlap-loop log predates the overlap model and fails as described below |
+| The sglang TLA+ spec allows every step the live server takes | 9 scheduler logs from a live `sglang.launch_server` (`sglang/runs/`), replayed with TLC (`sglang/traces/`) | 8 of 8 normal-loop traces pass. The one overlap-loop log predates the spec's overlap model and cannot be checked against it (below) |
 
 Limits: one model and one chip config (Llama-3.1-8B, TP 4) for timing; no sglang-neuron step
-timings; the overlap-loop spec has not yet been run through TLC or against a new hardware log.
-
-`vllm/compare.md` is the original comparison against the first, unfitted cost model. The table
-under "Results against the README findings" refers to the findings as they stood then; the lab
-READMEs have since been rewritten from the fitted model.
+timings. The overlap-loop spec passes TLC (`./tla_check.sh`: its 3 model-checking configs and 7 sim
+traces), but no hardware log of the overlap loop has been checked against it yet.
 
 ## Setup
 
@@ -30,47 +27,22 @@ READMEs have since been rewritten from the fitted model.
 `scripts/hw_run.py` replays one variant in wall-clock time, wraps `NeuronScheduler.schedule` to log
 each step (kind, actual/padded tokens, context, measured ms, cost-model ms), and writes the lab's
 result format, so `simlab.metrics.summarize` runs on it unchanged. `scripts/compare.py` builds
-`vllm/compare.md`. `scripts/queue.sh` / `run.sh` are the exact run commands.
+`vllm/compare_refit.md` from these runs and `vllm/sim_refit/`. `scripts/queue.sh` / `run.sh` are
+the exact run commands.
 
 ## Files
 
 - `vllm/<scenario>__<variant>.json`: full hardware runs, with every step and request (same format as the sim's)
-- `vllm/compare.md`: sim vs hardware for every metric with the original cost model, and measured vs model ms for each step shape
-- `vllm/compare_refit.md` and `vllm/sim_refit/`: the same with the fitted model (`scripts/fit_cost.py`)
-- `vllm/sim_index.json`: simulator summaries, re-run on the same box
+- `vllm/compare_refit.md` and `vllm/sim_refit/`: sim vs hardware for every metric, with the fitted cost model (`scripts/fit_cost.py`), and measured vs model ms for each step shape
 - `sglang/runs/<trace>/`: one TP rank's scheduler-state log, the workload sent, and the client log; `sglang/traces/`: the TLA+ trace modules made from them
 - `vllm/logs/`: run logs filtered to harness lines and errors. `queue.log` has the timings.
   Engine build (compile) times: 70 s to 1,024 s for a new shape; a cached rebuild takes 70 to 120 s
 
-## Results against the original README findings
+## Cost model refit
 
-| # | Finding | Hardware | Verdict |
-|---|---|---|---|
-| 1 | Default buckets collapse to `[max_num_batched_tokens]`, and explicit buckets give 3x tok/s | The collapse is confirmed: same buckets, and padding share 0.95. But all 3 bucket_padding variants give 305 to 307 tok/s and TTFT p50 of about 22 s. The run is decode-bound (16 running × 45 ms decode steps), and an 8192-padded prefill of a ~400-token prompt takes 37 ms, not the 497 ms the model gives. The collapse is also deliberate: the `get_default_kv_segment_size_buckets` docstring says that more default buckets multiply the compile matrix and hit a 600 s compile timeout | Mechanism confirmed; the gain is not reproduced |
-| 2 | Chunk size does not change the long-prompt decode stall | 2.10 s (12 chunks) vs 1.68 s (3 chunks); the sim gives 2.03 vs 2.02 s | Holds (both about 2 s) |
-| 3 | A burst starves decodes, and no knob bounds it | 1.85 s stall (sim 3.54 s). `max_num_seqs=8` gives 0.50 s (sim 0.80 s). `_should_throttle_prefills` applies only to the DP engine core | Holds |
-| 4 | `max_model_len` caps concurrency | Same pool and workload, 8k → 32k: cap 16 → 4 (same as the sim), peak KV use 23% → 7%, throughput 559 → 185 tok/s (−67%; sim −54%), TTFT p50 16.7 → 92.2 s. 8k → 4k: cap 16 → 32, throughput 559 → 850 tok/s (+52%; sim +23%), TTFT p50 16.7 → 4.8 s | Holds (larger effect than the sim, in both directions) |
-| - | Steady load: `max_num_seqs` trades throughput for TTFT | 4 req/s: `max_num_seqs=8` gives 389 tok/s and TTFT p50 19.2 s; 32 gives 589 tok/s and 2.3 s (sim 690 / 4.8 s and 904 / 0.12 s). The cap of 8 queues requests on hardware as in the sim, but TTFT is higher everywhere because decode steps are slower | Direction holds; TTFT 4x to 19x the sim |
-| 5 | Prefix caching needs small buckets | No cache vs cache with `[4096]`: 337 → 403 tok/s, TTFT p50 12.6 → 8.1 s (sim 445 → 513, 9.4 → 6.1 s). Cache with buckets 256..4096: TTFT p50 8.19 s, p99 21.0 s (sim 0.42 s, 1.62 s). Padding share drops from 0.78 to 0.36 as predicted, but padded prefill tokens cost almost no time here | The cache helps; the small-bucket gain is not reproduced |
-
-Scheduler-level quantities match the sim exactly in every run: buckets, padding share, max
-running, `max_kv_concurrent` and peak KV use (within 4%). Differences are in step times only.
-
-## Original cost model vs measured steps (`vllm/compare.md`, last table)
-
-These observations led to the refit in `common/costmodel.py`.
-
-
-- **Decode** is 2x to 6x slower than the model (7 to 10 ms). The model's cost grows with the real
-  contexts; the measured cost follows the config instead. For example, batch 16 takes 45 ms at
-  `max_model_len` 32k, but 29 ms at 16k and 30 ms at batch 32 at 8k. This looks like what the
-  sglang lab's finding 4 describes (the decode cost depends on the context bucket); the vllm model
-  does not include it.
-- **Prefill** within 1.2x of the model once there is prior context (2048 chunk at 4k to 20k
-  context: 124 to 229 ms vs 133 to 191 ms). With no prior context, the time follows the real tokens,
-  not the bucket: 8192-padded short prompts take 37 ms (model 497 ms), and 2048-padded ones take 54 ms (model 114 ms).
-- So the hardware does not pay compute for prefill padding in this stack. The padding-waste
-  metric counts tokens, not time.
+The first cost model ran decode 2x to 6x faster than the hardware and charged time for prefill
+padding, which the hardware does not. Decode time followed `max_model_len`, not the real contexts.
+`scripts/fit_cost.py` refit `common/costmodel.py` to these runs.
 
 ## sglang: TLA+ traces from a live server
 
@@ -105,7 +77,7 @@ TLA2TOOLS=/path/to/tla2tools.jar bench/scripts/sg_trace_check.sh
 | interval_1 | interval 1, `--prefill-decode-interval-min-bs 3` | 64 / 12 | pass |
 | idle_clear_0 | interval 1, min-bs 1, one-token outputs | 24 / 6 | pass |
 | lpm_0 | `--schedule-policy lpm` | 53 / 12 | pass |
-| burst_0_overlap | overlap schedule on (SGLang's default) | 59 / 12 | **fail**: the spec refuses log line 3 |
+| burst_0_overlap | overlap schedule on (SGLang's default); logged before the spec modeled overlap | 59 / 12 | **fail**: no launch events, so it cannot be checked against the overlap spec |
 
 What this shows:
 
@@ -135,13 +107,12 @@ with the updated plugin (`scripts/sg_trace_queue.sh` now starts with the overlap
 Not run: `kv_budget_0` (the Neuron device sampler refuses `min_new_tokens`, which that trace
 needs), and `retraction_0` and a second overlap trace (long_prompt_0), which were queued but did
 not run before the instance was released. No sglang timing runs completed, so the sglang findings
-were not compared with hardware step times. `scripts/sg_client.py` and `scripts/sg_queue.sh` are
-the timing replay client and flags for that.
+were not compared with hardware step times.
 
 ## TLA+
 
-TLC 1.8.0, `./tla_check.sh`: the 4 model-check configs give their expected outcomes, and all 16
-committed traces replay. The 6 vllm traces regenerated against vllm-neuron 0.32.0.1.4.0
+TLC 1.8.0, `./tla_check.sh`: the 7 model-check configs (3 of them for the overlap loop) give their
+expected outcomes, and all 23 committed sim traces replay (6 vllm, 17 sglang). The 6 vllm traces regenerated against vllm-neuron 0.32.0.1.4.0
 (`python -m simlab.trace_export`) also replay. Those vllm traces come from the lab harness, which
 runs the installed vllm-neuron scheduler code on CPU. The hardware vllm runs above used the same
 in-process, sync-scheduling engine core, and their scheduler-level outputs match the sim exactly.
