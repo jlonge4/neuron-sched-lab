@@ -91,4 +91,4 @@ alpha 8.45 ms, beta 0.225 ms/row, gamma 0.0739 ms/chunk token, C(1024) 78.7 ms
 | 1024 / 512 | 2637 | 22.3 | 17.3 / 30.5 / 43.6 | 387 / 517 | 0.466 / 0.294 | 74% / 16% / 11% |
 | 3500 / 512 | 1225 | 10.3 | 8.0 / 14.2 / 20.3 | 354 / 473 | 0.629 / 0.448 | 56% / 12% / 32% |
 
-B=16 and chunks other than 256 extrapolate t(B) and gamma past the measured points. TTFT here has no queueing, so it reads low; with closed-loop refill waves (T021, no mixing) it misses badly. Use the sim (sweep.py) for TTFT under load.
+B=16 and chunks other than 256 extrapolate t(B) and gamma past the measured points. TTFT includes an M/D/1 wait for the prefill lane; closed-loop refill waves (T021, no mixing) are outside it, and so is the wait for a free slot once load exceeds B (use sweep.py there).

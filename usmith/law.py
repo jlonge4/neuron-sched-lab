@@ -170,6 +170,6 @@ if __name__ == "__main__":
         c16, _ = b.cost_per_1k_turns(16, isl, osl)
         sp = " / ".join(f"{100 * split[k]:.0f}%" for k in ("weights", "per_user", "prefill"))
         print(f"| {isl} / {osl} | {V:.0f} | {K:.1f} | {bs} | {cs} | {c8:.3f} / {c16:.3f} | {sp} |")
-    print("\nB=16 and chunks other than 256 extrapolate t(B) and gamma past the measured points. TTFT here has no "
-          "queueing, so it reads low; with closed-loop refill waves (T021, no mixing) it misses badly. Use the sim "
-          "(sweep.py) for TTFT under load.")
+    print("\nB=16 and chunks other than 256 extrapolate t(B) and gamma past the measured points. TTFT includes an "
+          "M/D/1 wait for the prefill lane; closed-loop refill waves (T021, no mixing) are outside it, and so is the "
+          "wait for a free slot once load exceeds B (use sweep.py there).")
