@@ -68,6 +68,21 @@ class Build:
             return self.prefill_1024 * isl / 1024 + self.t(b)
         return sum(self.t(b) + self.g(min(c, isl - p), p) for p in range(0, isl, c)) + self.t(b)
 
+    def lane(self, isl, b=8, c=None):
+        """Busy time of the prefill lane per request (one prompt's chunks, or its prefill step)."""
+        return self.ttft(isl, b, c) - self.t(b)
+
+    def ttft_queued(self, b, isl, osl, c=None):
+        """Own prefill plus the wait for the prefill lane (one prompt at a time), as an M/D/1 queue:
+        W = rho*S / (2*(1 - rho)), rho = lambda*S. Arrivals are treated as random, so closed-loop refill
+        waves (all slots freeing at once) are not covered."""
+        S, ttft = self.lane(isl, b, c), self.ttft(isl, b, c)
+        for _ in range(100):
+            lam = b / (ttft + osl * self.tpot(b, isl, osl, ttft=ttft, c=c))     # requests per ms
+            rho = lam * S
+            ttft = self.ttft(isl, b, c) + rho * S / (2 * (1 - rho))
+        return ttft
+
     def tpot(self, b, isl, osl, ttft=None, c=None):
         ttft = self.ttft(isl, b, c) if ttft is None else ttft
         C, tb, x = self.C(isl, c), self.t(b), self.t(b)
@@ -75,8 +90,9 @@ class Build:
             x = tb / (1 - b * C / (osl * x + ttft))
         return x
 
-    def tok_s(self, b, isl, osl, c=None):
-        return 1e3 * b * osl / (self.ttft(isl, b, c) + osl * self.tpot(b, isl, osl, c=c))
+    def tok_s(self, b, isl, osl, c=None, queued=True):
+        tt = self.ttft_queued(b, isl, osl, c) if queued else self.ttft(isl, b, c)
+        return 1e3 * b * osl / (tt + osl * self.tpot(b, isl, osl, ttft=tt, c=c))
 
     def itl_max(self, b, isl, c=None):
         c = c or self.chunk
@@ -94,7 +110,8 @@ class Build:
         return (L - self.t(b)) / (self.gamma + self.delta * prior)
 
     def cost_per_1k_turns(self, b, isl, osl, price_per_hour=TRN2_PRICE_PER_HOUR):
-        ms = (self.ttft(isl, b) + osl * self.tpot(b, isl, osl)) / b
+        tt = self.ttft_queued(b, isl, osl)
+        ms = (tt + osl * self.tpot(b, isl, osl, ttft=tt)) / b
         parts = dict(weights=osl * self.alpha / b, per_user=osl * self.beta, prefill=self.C(isl))
         return 1e3 * price_per_hour / 3.6e6 * ms, {k: v / sum(parts.values()) for k, v in parts.items()}
 
@@ -128,11 +145,12 @@ def pct(a, b):
 if __name__ == "__main__":
     print("### Law vs usmith benches (TP8 LNC1, c=8, closed loop)\n")
     print("| build | in / out | TPOT ms law / measured | tok/s law / measured | ITL p99 ms law / measured | "
-          "TTFT ms law / measured | source |")
+          "TTFT ms law (with lane queueing) / measured | source |")
     print("|---|---|---|---|---|---|---|")
     for key, isl, osl, tpot_m, toks_m, itl_m, ttft_m, src in MEASURED:
         b = BUILDS[key]
-        tp, ts, tt = b.tpot(8, isl, osl), b.tok_s(8, isl, osl), b.ttft(isl, 8)
+        tt = b.ttft_queued(8, isl, osl)
+        tp, ts = b.tpot(8, isl, osl, ttft=tt), b.tok_s(8, isl, osl)
         itl = f"{b.itl_max(8, isl):.1f} / {itl_m:.1f} ({pct(b.itl_max(8, isl), itl_m)})" if itl_m and b.mixed else "-"
         print(f"| {b.name} | {isl} / {osl} | {tp:.2f} / {tpot_m:.2f} ({pct(tp, tpot_m)}) | {ts:.0f} / {toks_m:.0f} "
               f"({pct(ts, toks_m)}) | {itl} | {tt:.0f} / {ttft_m:.0f} ({pct(tt, ttft_m)}) | `{src}` |")

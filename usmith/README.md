@@ -53,8 +53,16 @@ With `C` = the prefill time one request adds to everyone's steps:
 - cost per turn splits into weights (`O*alpha/B`), per-user KV (`O*beta`) and prefill (`C`)
 
 Checked against five usmith c=8 benches (three builds, including one without mixing) without fitting to them:
-TPOT within +1.0 to +3.0%, output tok/s within -1.2 to +1.2%, worst token gap within 1%. TTFT has no
-queueing term and reads 12-13% low (72% low with closed-loop refill waves), so use `sweep.py` for TTFT.
+TPOT within +1.0 to +3.0%, output tok/s within -1.3 to +0.7%, worst token gap within 1%. TTFT adds an
+M/D/1 wait for the prefill lane (one prompt's chunks at a time: `W = rho*S/(2*(1-rho))`, `rho = lambda*S`)
+and lands within -5.3 to +2.8% on the mixing builds. It does not cover closed-loop refill waves (T021, all
+slots freeing at once: 71% low) or the wait for a free slot once load exceeds B; use `sweep.py` for those.
+
+Fitting a build takes two serving runs with per-step logs (c=1 and c=max batch): they give `t(1)`, `t(B)`,
+and mixed steps over a range of prior lengths for `gamma` and `delta`. Add a run at a second chunk size to
+split `gamma` into fixed and per-token parts, and one held-out run at a different output length to check
+the fit before trusting it. Each run has thousands of steps, so one run per shape is enough; repeats of the
+same config agreed within 0.3%.
 For the current build at 1024 in / 256 out: V ~1,880 tok/s, K ~16 rows, B* ~22 at a 20 ms TPOT target,
 c* ~520 at a 50 ms worst gap, and weight streaming is 66% of the cost of a turn at B=8.
 
