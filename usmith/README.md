@@ -40,4 +40,26 @@ python sweep.py      # stdlib only; prints the tables in results.md
    on TTFT everywhere.
 3. **Several prefills per step barely helps** with 8 slots: admission waits on a free slot, not on prefill steps.
 
+## Serving law (`law.py`)
+
+A closed form for mixed-step serving at saturation, from four step-time constants per build: decode step
+`t(B) = alpha + beta*B`, and the extra time a prefill chunk adds to a step, `gamma*c + delta*c*prior`.
+With `C` = the prefill time one request adds to everyone's steps:
+
+- `TPOT ~= t(B) + B*C/O`, and output `tok/s = B*O / (TTFT + O*TPOT)` (Little's law)
+- throughput is Michaelis-Menten in batch size: `tok/s ~= V*B/(K+B)`, `V = 1/(beta + C/O)`, `K = alpha/(beta + C/O)`
+- best batch for a TPOT target: `B* = (tau - alpha)/(beta + C/O)`; best chunk for a worst-gap target:
+  `c* ~= (L - t(B))/(gamma + delta*prior)`
+- cost per turn splits into weights (`O*alpha/B`), per-user KV (`O*beta`) and prefill (`C`)
+
+Checked against five usmith c=8 benches (three builds, including one without mixing) without fitting to them:
+TPOT within +1.0 to +3.0%, output tok/s within -1.2 to +1.2%, worst token gap within 1%. TTFT has no
+queueing term and reads 12-13% low (72% low with closed-loop refill waves), so use `sweep.py` for TTFT.
+For the current build at 1024 in / 256 out: V ~1,880 tok/s, K ~16 rows, B* ~22 at a 20 ms TPOT target,
+c* ~520 at a 50 ms worst gap, and weight streaming is 66% of the cost of a turn at B=8.
+
+```bash
+python law.py        # tables in results.md
+```
+
 Full tables: [results.md](results.md).
