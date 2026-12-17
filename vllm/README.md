@@ -136,3 +136,51 @@ Async scheduling (`NeuronAsyncScheduler`), disaggregated inference connectors,
 LoRA slots, structured-output grammar waiters, multimodal encoder budgets,
 speculative decoding and jump-forward are not exercised. Step times are modeled;
 `../bench/` holds the hardware runs the model was fitted to.
+
+## Mixed batching (branch `vllm-neuron-mixed`)
+
+Runs the scheduler from vllm-neuron fork branch `mixed-fused-attn`
+(github.com/jlonge4/vllm-neuron), where one prefill chunk shares a step with every running
+decode. Put that branch on `PYTHONPATH` in place of upstream vllm-neuron. With
+`mixed_batching` off it schedules like the stock code.
+
+### Tied to measured runs (`simlab/reality.py`)
+
+The configs are the ones served in the fork's benchmark: Hermes-3-Llama-3.1-8B, trn2, TP 4,
+LNC 2, 8192-token prompts, 1024 output tokens, closed loop at concurrency C with 8 x C
+prompts (`run(..., concurrency=C)`, as `vllm bench serve --max-concurrency`). Step times come
+from those runs, not from the shared cost model (`MeasuredCost`). Decode uses each arm's median
+ITL per batch. Prefill is 27.6 ms per step plus 0.0445 ms per token, from the concurrency-1
+TTFT. A mixed step costs the chunk's prefill time plus the decode rows' cost. Everything else
+is a check against the measured p90s in `../bench/vllm-mixed/measured.json`:
+
+| Arm | Concurrency | TTFT p90 sim / measured (ms) | TPOT p90 sim / measured (ms) | ITL p99 sim / measured (ms) | Output tok/s sim / measured |
+|---|---|---|---|---|---|
+| vanilla | 4 | 1679 / 1589 | 14.8 / 14.7 | 13.6 / 15.9 | 263 / 265 |
+| vanilla | 8 | 3358 / 3162 | 22.6 / 22.5 | 19.8 / 21.8 | 348 / 350 |
+| vanilla, 64 seqs | 16 | 5882 / 5991 | 25.4 / 25.5 | 20.0 / 22.0 | 612 / 609 |
+| vanilla, 64 seqs | 32 | 11372 / 11691 | 40.7 / 41.2 | 30.0 / 31.1 | 758 / 752 |
+| ragged | 4 | 427 / 1525 | 13.9 / 14.1 | 12.7 / 15.3 | 280 / 273 |
+| ragged | 8 | 699 / 1310 | 20.1 / 20.6 | 218 / 221 | 390 / 378 |
+
+Ragged TTFT p90 is the one metric that does not match. In the measured runs, requests stay in
+waves that start within 0.8 s of each other, so a new prompt waits behind the others' chunks.
+In the sim the arrivals spread out after the first wave.
+
+![vanilla vs ragged at concurrency 8](charts/reality_c8_timeline.png)
+
+Vanilla runs each wave's 8 prefills (16 steps of 4096 tokens) while every running decode
+waits, about 3 s. Ragged runs a lone prompt in one 8192-token step and every later prompt as
+two 4096-token chunks next to the decodes, so no decode waits.
+
+### TLA+
+
+`tla/NeuronSchedMixed.tla` extends `NeuronSched` with the mixed step policy: a chunk next to
+running decodes gives each of them a token in the same step, and a prefill runs alone only
+when no decode runs. `MC_NeuronSchedMixed.cfg` (5 requests, any arrival order) checks
+`BoundedDecodeStall` at `StallBound = 0`, `OnePrefill`, `WithinCaps`, `NoDecodeLeftOut` and
+`AllDone`: no error, 4,152 distinct states. The same check on the stock spec fails
+`BoundedDecodeStall`. The traces `Trace_mixed_*` log the real fork scheduler with mixed
+batching on, and replay against `NeuronSchedMixedTrace.tla`. Three of the four fail when
+replayed against the stock spec. The fourth (one-token outputs) never has a decode next to a
+prefill, so it fits both specs.

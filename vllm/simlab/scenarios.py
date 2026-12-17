@@ -14,6 +14,13 @@ from . import workloads as W
 
 
 
+# vllm-neuron branch mixed-fused-attn: a prefill chunk shares the step with every running decode.
+# Needs that branch on PYTHONPATH (README: "Mixed batching").
+MIXED = dict(long_prefill_token_threshold=2048,
+             neuron_config={"num_batched_tokens_buckets": [256, 512, 1024, 2048],
+                            "mixed_batching": True, "mixed_chunk_buckets": [512, 1024, 2048]})
+
+
 def scenarios():
     base = EngineCfg(max_num_seqs=32, max_num_batched_tokens=2048, max_model_len=8192,
                      num_kv_blocks=8192)
@@ -22,7 +29,8 @@ def scenarios():
            "hiding every running decode until the batch is full.",
            W.burst(48),
            [("default (strict prefill priority)", base),
-            ("max_num_seqs=8", replace(base, max_num_seqs=8))])
+            ("max_num_seqs=8", replace(base, max_num_seqs=8)),
+            ("mixed batching (chunk next to decodes)", replace(base, **MIXED))])
 
     short = EngineCfg(max_num_seqs=32, max_num_batched_tokens=8192, max_model_len=32768,
                       num_kv_blocks=16384)
@@ -55,7 +63,8 @@ def scenarios():
            W.chat_with_long_docs(rate_per_s=3, duration_s=30),
            [("mnbt=2048 (12 chunks)", lng),
             ("mnbt=8192 (3 chunks)", replace(lng, max_num_batched_tokens=8192,
-                                             neuron_config={"num_batched_tokens_buckets": [256, 512, 1024, 2048, 4096, 8192]}))])
+                                             neuron_config={"num_batched_tokens_buckets": [256, 512, 1024, 2048, 4096, 8192]})),
+            ("mnbt=2048 + mixed batching", replace(lng, **MIXED))])
 
     steady = EngineCfg(max_num_seqs=32, max_num_batched_tokens=2048, max_model_len=8192,
                        num_kv_blocks=8192,

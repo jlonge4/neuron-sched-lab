@@ -45,6 +45,13 @@ class CostModel:
         return (self.prefill_fixed_ms + self.prefill_ms_per_token * real_tokens
                 + self.prefill_ms_per_token_ctx * real_tokens * ctx_before)
 
+    def mixed_ms(self, real_tokens: int, ctx_before: int, padded_batch: int, ctx_read: int) -> float:
+        """A mixed step (vllm-neuron branch mixed-fused-attn): one prefill chunk plus every running
+        decode in one forward pass. The weights are read once, so the step pays the prefill cost plus
+        the decode rows' attention reads only. Not fitted: an illustrative composition of the two
+        fitted terms."""
+        return self.prefill_ms(real_tokens, ctx_before) + self.decode_ms_per_row_token * padded_batch * ctx_read
+
     def decode_ms(self, padded_batch: int, ctx_read: int) -> float:
         """ctx_read: the context each row of the decode graph reads (vllm-neuron: max_model_len;
         sglang-neuron: the row's context bucket)."""

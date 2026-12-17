@@ -30,7 +30,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail=0
 
 tlc() {  # dir module cfg
-  (cd "$1" && "$JAVA" -Xmx6g -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers auto -cleanup \
+  (cd "$1" && "$JAVA" -Xmx6g -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers auto -cleanup -noGenerateSpecTE \
      -metadir "$TMP/meta-$2-$RANDOM" -config "$3" "$2" 2>&1)
 }
 
@@ -39,7 +39,8 @@ if [[ $MODE == all || $MODE == mc ]]; then
     [[ -n $ONLY_LAB && $ONLY_LAB != "$lab" ]] && continue
     dir="$HERE/$lab/tla"
     for cfg in "$dir"/MC_*.cfg; do
-      mod=$(ls "$dir"/MC_*.tla | head -1 | xargs basename | sed 's/\.tla$//')
+      mod=$(basename "$cfg" .cfg)   # a cfg named after its MC module, else the lab's first MC module
+      [[ -f $dir/$mod.tla ]] || mod=$(ls "$dir"/MC_*.tla | head -1 | xargs basename | sed 's/\.tla$//')
       expect=$(head -1 "$cfg" | grep -o 'to \(FAIL\|PASS\)' | awk '{print $2}')
       printf '...   %s %s\r' "$lab" "$(basename "$cfg")"
       out=$(tlc "$dir" "$mod" "$(basename "$cfg")")
