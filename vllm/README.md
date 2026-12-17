@@ -167,7 +167,9 @@ Ragged TTFT p90 is the one metric that does not match. In the measured runs, req
 waves that start within 0.8 s of each other, so a new prompt waits behind the others' chunks.
 In the sim the arrivals spread out after the first wave.
 
-![vanilla vs ragged at concurrency 8](charts/reality_c8_timeline.png)
+![vanilla vs ragged at concurrency 8](charts/reality_c8_dark.png)
+
+Drawn by `python charts_dark.py 8` from `results_reality`.
 
 Vanilla runs each wave's 8 prefills (16 steps of 4096 tokens) while every running decode
 waits, about 3 s. Ragged runs a lone prompt in one 8192-token step and every later prompt as
