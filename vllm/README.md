@@ -162,10 +162,18 @@ is a check against the measured p90s in `../bench/vllm-mixed/measured.json`:
 | vanilla, 64 seqs | 32 | 11372 / 11691 | 40.7 / 41.2 | 30.0 / 31.1 | 758 / 752 |
 | ragged | 4 | 427 / 1525 | 13.9 / 14.1 | 12.7 / 15.3 | 280 / 273 |
 | ragged | 8 | 699 / 1310 | 20.1 / 20.6 | 218 / 221 | 390 / 378 |
+| ragged, 64 seqs | 16 | 1362 / 1570 | 24.6 / 25.2 | 219 / 287 | 638 / 609 |
+| ragged, 64 seqs | 32 | 2741 / 3210 | 41.1 / 42.4 | 230 / 293 | 769 / 736 |
+| ragged, 64 seqs | 64 | 42938 / 45179 | 41.1 / 42.6 | 230 / 291 | 770 / 738 |
 
 Ragged TTFT p90 is the one metric that does not match. In the measured runs, requests stay in
 waves that start within 0.8 s of each other, so a new prompt waits behind the others' chunks.
 In the sim the arrivals spread out after the first wave.
+
+From concurrency 16 up the sim's ragged ITL p99 is 220 to 230 ms against a measured 287 to 293 ms,
+and its throughput is 4 to 5% high. The cost model prices a mixed step as the chunk's prefill plus
+the decode rows' plain-decode cost. On device each decode row adds more than that to a mixed step,
+so the gap is the extra per-row cost of the ragged kernel's decode tiles.
 
 ![vanilla vs ragged at concurrency 8](charts/reality_c8_dark.png)
 

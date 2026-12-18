@@ -60,7 +60,8 @@ class MeasuredCost:
 # median ITL (ms) by concurrency, from the bench JSONs (measured.json)
 VANILLA_DECODE = MeasuredCost({1: 9.91, 2: 11.65, 4: 13.56, 8: 19.76, 16: 20.03, 32: 29.97},
                               source="vanilla 0.32.0.1.3.0 median ITL, c=1..32")
-RAGGED_DECODE = MeasuredCost({1: 9.32, 4: 12.73, 8: 17.37}, source="ragged ab44073 median ITL, c=1,4,8")
+RAGGED_DECODE = MeasuredCost({1: 9.31, 2: 10.33, 4: 12.74, 8: 17.36, 16: 18.76, 32: 28.92},
+                             source="ragged e87a01a median ITL, c=1..32")
 
 MODEL = "NousResearch/Hermes-3-Llama-3.1-8B"
 BLOCKS_23 = 6782   # 23.55 x 9216-token requests, from the server log

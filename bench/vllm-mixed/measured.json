@@ -23,6 +23,62 @@
   "p90_ttft_ms": 1310.1192280009855,
   "p99_itl_ms": 221.18937488412487
  },
+ "s64ragged_c1": {
+  "completed": 8,
+  "max_concurrency": 1,
+  "output_throughput": 103.28717433749775,
+  "p90_tpot_ms": 9.308169514918564,
+  "p90_ttft_ms": 396.21548601426184,
+  "p99_itl_ms": 12.274493919103406
+ },
+ "s64ragged_c16": {
+  "completed": 128,
+  "max_concurrency": 16,
+  "output_throughput": 609.2568450255615,
+  "p90_tpot_ms": 25.212150446521864,
+  "p90_ttft_ms": 1569.898233376442,
+  "p99_itl_ms": 286.56812362722115
+ },
+ "s64ragged_c2": {
+  "completed": 16,
+  "max_concurrency": 2,
+  "output_throughput": 178.80147908400514,
+  "p90_tpot_ms": 10.80641068377849,
+  "p90_ttft_ms": 888.0811650014948,
+  "p99_itl_ms": 12.936399021418765
+ },
+ "s64ragged_c32": {
+  "completed": 256,
+  "max_concurrency": 32,
+  "output_throughput": 736.2410285556192,
+  "p90_tpot_ms": 42.40449263831694,
+  "p90_ttft_ms": 3209.5395424985327,
+  "p99_itl_ms": 292.64769504137803
+ },
+ "s64ragged_c4": {
+  "completed": 32,
+  "max_concurrency": 4,
+  "output_throughput": 272.65276429972533,
+  "p90_tpot_ms": 14.15142283145837,
+  "p90_ttft_ms": 1525.0244799011853,
+  "p99_itl_ms": 15.40881563560106
+ },
+ "s64ragged_c64": {
+  "completed": 512,
+  "max_concurrency": 64,
+  "output_throughput": 737.8432724053234,
+  "p90_tpot_ms": 42.58457362926192,
+  "p90_ttft_ms": 45178.94715098082,
+  "p99_itl_ms": 290.54581026139203
+ },
+ "s64ragged_c8": {
+  "completed": 64,
+  "max_concurrency": 8,
+  "output_throughput": 378.27528748216577,
+  "p90_tpot_ms": 20.598458848872706,
+  "p90_ttft_ms": 1310.3971222881228,
+  "p99_itl_ms": 220.84586828481406
+ },
  "s64vanilla_c1": {
   "completed": 8,
   "max_concurrency": 1,
@@ -62,6 +118,14 @@
   "p90_tpot_ms": 14.65158412229126,
   "p90_ttft_ms": 1533.0658823659178,
   "p99_itl_ms": 15.93169569678139
+ },
+ "s64vanilla_c64": {
+  "completed": 512,
+  "max_concurrency": 64,
+  "output_throughput": 752.0015044006808,
+  "p90_tpot_ms": 41.15278469747408,
+  "p90_ttft_ms": 55285.29648472322,
+  "p99_itl_ms": 31.830143227125518
  },
  "s64vanilla_c8": {
   "completed": 64,
