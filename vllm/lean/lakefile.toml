@@ -1,0 +1,9 @@
+name = "MixedSched"
+defaultTargets = ["MixedSched", "replay"]
+
+[[lean_lib]]
+name = "MixedSched"
+
+[[lean_exe]]
+name = "replay"
+root = "Replay"
