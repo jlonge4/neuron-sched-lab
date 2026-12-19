@@ -68,6 +68,7 @@ Each lab's README covers setup and findings.
 |---|---|
 | `vllm/`, `sglang/` | Lab per stack: simulator, scenarios, TLA+ spec and traces |
 | `compare/` | Same workloads through both stacks |
+| `usmith/` | usmith-serve's step policy (mixed prefill + decode steps) with a step-time model from usmith's TP8 measurements |
 | `bench/` | Trainium2 runs and logs |
 | `common/costmodel.py` | Step-time model. Illustrative constants (see "About the numbers") |
 | `common/models.py` | Resolves a Hugging Face model id against the models each stack serves |
