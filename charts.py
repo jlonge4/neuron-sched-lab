@@ -37,7 +37,7 @@ plt.rcParams.update({
 def view(res: dict) -> dict:
     """The parts of a harness result the charts draw: step start, duration and kind, and per
     request its arrival, admission, first and last token, and its token gaps over 2.5x its median."""
-    kind = {"prefill": 0, "decode": 1, "idle": 2}
+    kind = {"prefill": 0, "decode": 1, "idle": 2, "mixed": 3}
     steps = res["steps"]
     cols = {"t": [s["t_start"] for s in steps], "d": [s["t_end"] - s["t_start"] for s in steps],
             "k": [kind[s["kind"]] for s in steps]}
@@ -67,9 +67,12 @@ def load(lab: str):
 
 def timeline(ax_steps, ax_reqs, run: dict, title: str, t_max: float):
     S = run["steps"]
-    for t, d, k in zip(S["t"], S["d"], S["k"]):
-        if k in (0, 1):
-            ax_steps.broken_barh([(t / 1e3, d / 1e3)], (0, 1), color=ORANGE if k == 0 else BLUE, lw=0)
+    bars = {k: [(t / 1e3, d / 1e3) for t, d, kk in zip(S["t"], S["d"], S["k"]) if kk == k] for k in (0, 1, 3)}
+    ax_steps.broken_barh(bars[0], (0, 1), color=ORANGE, lw=0)
+    ax_steps.broken_barh(bars[1], (0, 1), color=BLUE, lw=0)
+    # mixed step: chunk (top half) and decodes (bottom half) in one step
+    ax_steps.broken_barh(bars[3], (0.5, 0.5), color=ORANGE, lw=0)
+    ax_steps.broken_barh(bars[3], (0, 0.5), color=BLUE, lw=0)
     ax_steps.set_ylim(0, 1)
     ax_steps.set_yticks([])
     ax_steps.set_title(title, loc="left")
@@ -101,9 +104,11 @@ def timeline(ax_steps, ax_reqs, run: dict, title: str, t_max: float):
     ax_steps.set_xlim(0, t_max / 1e3)
 
 
-def timelines(lab: str, name: str, variants: list, out: Path, heading: str):
-    index, run = load(lab)
-    runs = [(run(name, k), label) for k, label in variants]
+def timelines(lab: str, name: str, variants: list, out: Path, heading: str, mixed: bool = False,
+              runs: list | None = None, subtitle: str | None = None):
+    if runs is None:
+        index, run = load(lab)
+        runs = [(run(name, k), label) for k, label in variants]
     t_max = max(max(r["fin"] or 0 for r in d["reqs"]) for d, _ in runs)
     fig = plt.figure(figsize=(10, 2.4 + 3.4 * len(runs)))
     gs = fig.add_gridspec(2 * len(runs), 1, height_ratios=[1, 9] * len(runs), hspace=0.32)
@@ -113,16 +118,18 @@ def timelines(lab: str, name: str, variants: list, out: Path, heading: str):
         ax_r = fig.add_subplot(gs[2 * j + 1], sharex=ax_s)
         timeline(ax_s, ax_r, d, label, t_max)
         ax = ax_r
-    ax.set_xlabel("time (s, cost model)")
+    ax.set_xlabel("time (s, cost model)" if subtitle is None else "time (s, step times from the measured runs)")
     fig.legend(handles=[Patch(color=ORANGE, label="prefill step / waiting for first token"),
                         Patch(color=BLUE, label="decode step / decoding"),
                         Patch(color=YELLOW, label=f"stall: no token for {STALL_MS / 1000:g} s or more"),
-                        Patch(color=QUEUED, label="queued")],
+                        Patch(color=QUEUED, label="queued")]
+               + ([Patch(facecolor=BLUE, edgecolor=ORANGE, hatch="////", lw=0,
+                         label="mixed step: chunk (top half) + every decode (bottom half)")] if mixed else []),
                loc="lower center", ncol=2, frameon=False, bbox_to_anchor=(0.5, 0.0))
     fig.suptitle(heading, x=0.07, y=1 - 0.18 / fig.get_figheight(), ha="left", va="top",
                  fontsize=13, fontweight="bold", color=INK)
-    fig.text(0.07, 1 - 0.62 / fig.get_figheight(), "top strip: what each scheduler step ran; "
-             "rows: one request each, from arrival to last token", fontsize=9, color=INK2)
+    fig.text(0.07, 1 - 0.62 / fig.get_figheight(), subtitle or ("top strip: what each scheduler step ran; "
+             "rows: one request each, from arrival to last token"), fontsize=9, color=INK2)
     fig.subplots_adjust(left=0.07, right=0.98, top=1 - 1.05 / fig.get_figheight(), bottom=1.1 / fig.get_figheight())
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out)
@@ -167,6 +174,20 @@ def bars(lab: str, panels: list, out: Path, heading: str):
     plt.close(fig)
 
 
+def reality(c: int = 8):
+    """vanilla vs ragged (mixed-fused-attn) at the served config, from vllm/results_reality
+    (python -m simlab.reality results_reality). Step times come from the measured runs."""
+    d = ROOT / "vllm" / "results_reality"
+    runs = [(view(json.loads((d / f"{arm}_c{c}.json").read_text())), label) for arm, label in
+            (("vanilla", "vanilla vllm-neuron 0.32 (strict prefill priority)"),
+             ("ragged", "ragged mixed batching (branch mixed-fused-attn, chunk 4096)"))]
+    timelines("vllm", "", [], ROOT / f"vllm/charts/reality_c{c}_timeline.png",
+              f"Hermes-3 8B, TP 4, 8192 in / 1024 out, concurrency {c}, {8 * c} requests",
+              mixed=True, runs=runs,
+              subtitle="the real scheduler at each served config; step times fitted to the measured runs "
+                       "(bench/vllm-mixed); rows: one request each")
+
+
 def main():
     timelines("sglang", "burst", [(0, "default"), (1, "--prefill-decode-interval 1")],
               ROOT / "sglang/charts/burst_timeline.png",
@@ -186,6 +207,12 @@ def main():
 
     timelines("vllm", "burst", [(0, "default"), (1, "max_num_seqs=8")],
               ROOT / "vllm/charts/burst_timeline.png", "vllm-neuron: 48 requests at once")
+    timelines("vllm", "burst", [(0, "default (strict prefill priority)"), (2, "mixed batching (branch mixed-fused-attn)")],
+              ROOT / "vllm/charts/burst_timeline_mixed.png", "vllm-neuron: 48 requests at once, mixed batching",
+              mixed=True)
+    timelines("vllm", "long_prompt_chunking", [(0, "max_num_batched_tokens=2048"), (2, "2048 + mixed batching")],
+              ROOT / "vllm/charts/long_prompt_timeline_mixed.png",
+              "vllm-neuron: chat plus a 24k-token document every 12th request, mixed batching", mixed=True)
     timelines("vllm", "long_prompt_chunking", [(0, "max_num_batched_tokens=2048"), (1, "max_num_batched_tokens=8192")],
               ROOT / "vllm/charts/long_prompt_timeline.png",
               "vllm-neuron: chat traffic plus a 24k-token document every 12th request")
@@ -200,4 +227,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:2] == ["reality"]:
+        reality(int(sys.argv[2]) if len(sys.argv) > 2 else 8)
+    else:
+        main()

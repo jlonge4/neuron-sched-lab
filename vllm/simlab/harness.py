@@ -17,7 +17,7 @@ os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
 
 import logging
 import random
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 
 logging.disable(logging.WARNING)
 
@@ -57,6 +57,7 @@ class EngineCfg:
     max_num_seqs: int = 16
     max_num_batched_tokens: int = 2048
     max_model_len: int = 8192
+    long_prefill_token_threshold: int = 0  # mixed batching: at least the largest mixed chunk bucket
     block_size: int = 32
     num_kv_blocks: int = 4096              # KV pool size in blocks
     enable_prefix_caching: bool = False
@@ -102,6 +103,7 @@ def build_scheduler(cfg: EngineCfg):
         max_num_seqs=cfg.max_num_seqs,
         max_num_batched_tokens=cfg.max_num_batched_tokens,
         max_model_len=cfg.max_model_len,
+        long_prefill_token_threshold=cfg.long_prefill_token_threshold,
         is_encoder_decoder=False,
         async_scheduling=False,
     )
@@ -154,7 +156,7 @@ class StepRecord:
     step: int
     t_start: float
     t_end: float
-    kind: str                 # prefill | decode | idle
+    kind: str                 # prefill | decode | mixed (chunk + decodes, mixed batching) | idle
     state: str
     req_ids: list
     actual_tokens: int
@@ -172,11 +174,15 @@ class StepRecord:
 
 
 def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
-        seed: int = 0, max_steps: int = 200_000, detail_steps: int = 400, observer=None) -> dict:
+        seed: int = 0, max_steps: int = 200_000, detail_steps: int = 400, observer=None,
+        concurrency: int | None = None) -> dict:
     """observer(event, sched, info), if given, is called after each add_request ("arrive", the
     request id) and after each schedule() + update_from_output() ("prefill" / "decode" / "idle",
     a dict with the scheduled prefill and decode ids). trace_export.py uses it to log the
-    abstract state."""
+    abstract state.
+
+    concurrency: closed loop, as `vllm bench serve --max-concurrency`: arrival times are ignored,
+    and the next request is sent when fewer than `concurrency` are in flight."""
     cost = cost or CostModel()
     rng = random.Random(seed)
     sched = build_scheduler(cfg)
@@ -200,7 +206,12 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
     pool = sched.kv_cache_manager.block_pool
 
     for step in range(max_steps):
-        while i < len(pending) and pending[i].arrival_ms <= now:
+        while i < len(pending) and (
+                pending[i].arrival_ms <= now if concurrency is None
+                else i - sum(st["finished"] is not None for st in req_stats.values()) < concurrency):
+            if concurrency is not None:
+                pending[i] = replace(pending[i], arrival_ms=now)
+                req_stats[pending[i].rid]["arrival"] = now
             sched.add_request(_make_request(pending[i], block_hasher, rng))
             if observer is not None:
                 observer("arrive", sched, pending[i].rid)
@@ -236,7 +247,18 @@ def run(cfg: EngineCfg, workload: list[ReqSpec], cost: CostModel | None = None,
             if req_stats[rid]["admitted"] is None:
                 req_stats[rid]["admitted"] = now
                 req_stats[rid]["prefix_hit"] = c
-        if prefill_ids:
+        if prefill_ids and decode_ids:
+            # mixed batching (vllm-neuron mixed-fused-attn): one chunk next to every running decode
+            kind = "mixed"
+            rid = prefill_ids[0]
+            actual = sum(sched_tokens[r] for r in prefill_ids)
+            padded_tok = sum(padded.get(r, sched_tokens[r]) for r in prefill_ids)
+            for r in prefill_ids:
+                req_stats[r]["prefill_steps"] += 1
+            dbatch = len(decode_ids)
+            dpad = get_bucket_for_count(dbatch, sched.num_seqs_buckets)
+            dt = cost.mixed_ms(actual, comp_before.get(rid, 0), dpad, cfg.max_model_len)
+        elif prefill_ids:
             kind = "prefill"
             rid = prefill_ids[0]
             actual = sum(sched_tokens[r] for r in prefill_ids)

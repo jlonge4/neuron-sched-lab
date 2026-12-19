@@ -8,3 +8,4 @@ tla/states/
 **/tla/traces/
 **/tla/states/
 **/tla/*.out
+**/results_reality/

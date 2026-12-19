@@ -36,6 +36,7 @@ def summarize(res: dict) -> dict:
 
     pre = [s for s in steps if s["kind"] == "prefill"]
     dec = [s for s in steps if s["kind"] == "decode"]
+    mix = [s for s in steps if s["kind"] == "mixed"]
     pre_actual = sum(s["actual_tokens"] for s in pre)
     pre_padded = sum(s["padded_tokens"] for s in pre)
     pre_time = sum(s["t_end"] - s["t_start"] for s in pre)
@@ -51,7 +52,7 @@ def summarize(res: dict) -> dict:
             cur_steps += 1
             longest_stall_ms = max(longest_stall_ms, cur)
             longest_stall_steps = max(longest_stall_steps, cur_steps)
-        elif s["kind"] == "decode":
+        elif s["kind"] in ("decode", "mixed"):   # a mixed step gives every running decode a token
             cur, cur_steps = 0.0, 0
 
     return {
@@ -69,6 +70,7 @@ def summarize(res: dict) -> dict:
         "e2e_p50_ms": _pct(e2e, 50),
         "prefill_steps": len(pre),
         "decode_steps": len(dec),
+        "mixed_steps": len(mix),
         "prefill_time_share": pre_time / (pre_time + dec_time),
         "prefill_padding_waste": (pre_padded - pre_actual) / pre_padded if pre_padded else 0.0,
         "prefill_actual_tokens": pre_actual,
